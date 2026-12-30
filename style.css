@@ -51,6 +51,24 @@ html[dark] #yls-bar select option {
   display: none !important;
 }
 
+#yls-play {
+  padding: 8px 14px;
+  border-radius: 18px;
+  font-weight: 500;
+  color: #fff;
+  background: #0f0f0f;
+  text-decoration: none;
+}
+
+#yls-play[hidden] {
+  display: none;
+}
+
+html[dark] #yls-play {
+  color: #0f0f0f;
+  background: #f1f1f1;
+}
+
 /* Videolar yerinden taşınmaz; yalnızca görünüm sırası (order) değişir. */
 .yls-sorted {
   display: flex !important;

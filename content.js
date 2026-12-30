@@ -4,6 +4,7 @@
   const ITEM = 'yt-lockup-view-model, ytd-playlist-video-renderer';
   const MORE = 'yt-continuation-item-view-model, ytd-continuation-item-renderer';
   const LAST = 2147483647;
+  const PLAY_MAX = 50; // YouTube geçici listeye en çok 50 video alıyor
   const STALL_MS = 12000;
   const STEP = 100; // sıralı görünümde bir seferde açılan satır sayısı
 
@@ -169,6 +170,11 @@
     return info;
   }
 
+  function videoId(href) {
+    const url = new URL(href || '/', location.origin);
+    return url.searchParams.get('v') || url.pathname.match(/^\/shorts\/([\w-]+)/)?.[1] || null;
+  }
+
   function readAll() {
     const rows = [];
     for (const cell of list.children) {
@@ -253,7 +259,7 @@
     list.classList.toggle('yls-gone-hide', goneLoaded && !gone);
     for (const { cell, info } of readAll()) {
       cell.classList.toggle('yls-gone', info.gone);
-      const id = info.gone ? new URLSearchParams(info.href.split('?')[1]).get('v') : null;
+      const id = info.gone ? videoId(info.href) : null;
       const label = cell.querySelector('.yls-label');
       if (label && label.dataset.id === id) continue;
       label?.remove();
@@ -352,12 +358,12 @@
     clearSort();
     shown = STEP;
     updateGone();
-    if (!isActive()) {
-      loading = false;
+    loading = isActive();
+    updatePlay();
+    if (!loading) {
       setStatus('');
       return;
     }
-    loading = true;
     stalled = false;
     const complete = await loadAll(id);
     if (id !== run) return;
@@ -391,6 +397,24 @@
     if (gone && !query) parts.push(lost ? `${lost} silinmiş veya gizli` : 'silinmiş video yok');
     if (!complete) parts.push('Listenin devamı yüklenemedi, yalnızca bu videolar sıralandı');
     setStatus(parts.join(' · '));
+    updatePlay();
+  }
+
+  // Ekrandaki sırayla oynatmak için YouTube'un geçici liste bağlantısını hazırlar.
+  // Geçici liste hesaptaki listelere eklenmez.
+  function updatePlay() {
+    const link = document.getElementById('yls-play');
+    if (!link) return;
+    const ids =
+      isActive() && !loading
+        ? [...new Set(ranked.map(readItem).filter((i) => i && !i.gone).map((i) => videoId(i.href)))]
+            .filter(Boolean)
+            .slice(0, PLAY_MAX)
+        : [];
+    link.hidden = !ids.length;
+    if (!ids.length) return;
+    link.href = `https://www.youtube.com/watch_videos?video_ids=${ids.join(',')}`;
+    link.textContent = ids.length === PLAY_MAX ? `▶ İlk ${PLAY_MAX}'yi bu sırayla oynat` : '▶ Bu sırayla oynat';
   }
 
   // ---- Arayüz ----
@@ -442,9 +466,14 @@
     for (const type of ['keydown', 'keypress', 'keyup']) {
       search.addEventListener(type, (e) => e.stopPropagation());
     }
+    const play = document.createElement('a');
+    play.id = 'yls-play';
+    play.target = '_blank';
+    play.title = 'Videoları ekrandaki sırayla yeni sekmede oynatır';
+    play.hidden = true;
     const status = document.createElement('span');
     status.setAttribute('role', 'status');
-    bar.append(select, goneSelect, search, status);
+    bar.append(select, goneSelect, search, play, status);
     host.prepend(bar);
   }
 
