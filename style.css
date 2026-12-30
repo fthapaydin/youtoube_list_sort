@@ -37,6 +37,10 @@ html[dark] #yls-bar select option {
   background: #282828;
 }
 
+.yls-native {
+  display: none !important;
+}
+
 /* Videolar yerinden taşınmaz; yalnızca görünüm sırası (order) değişir. */
 .yls-sorted {
   display: flex !important;

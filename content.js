@@ -12,9 +12,17 @@
     ['duration-asc', 'Süre (en kısa)'],
     ['views-desc', 'İzlenme (en çok)'],
     ['views-asc', 'İzlenme (en az)'],
-    ['title-asc', 'Başlık (A-Z)'],
-    ['channel-asc', 'Kanal (A-Z)'],
+    ['titleKey-asc', 'Başlık (A-Z)'],
+    ['channelKey-asc', 'Kanal (A-Z)'],
   ];
+
+  // YouTube'un kendi sıralama menüsündeki yazılar (bkz. updateNativeMenu)
+  const NATIVE = [
+    'Manuel', 'Eklendiği tarih (en yeni)', 'Eklendiği tarih (en eski)', 'En popüler',
+    'Yayınlandığı tarih (en yeni)', 'Yayınlandığı tarih (en eski)', 'Sırala',
+    'Manual', 'Date added (newest)', 'Date added (oldest)', 'Most popular',
+    'Date published (newest)', 'Date published (oldest)', 'Sort',
+  ].sort((a, b) => b.length - a.length);
 
   // Her listenin seçili sıralaması yalnızca bu tarayıcıda saklanır: { listeKimliği: 'views-asc' }
   const saved = new Map(Object.entries(await chrome.storage.local.get()));
@@ -28,7 +36,8 @@
   const listId = () => new URLSearchParams(location.search).get('list') || '';
 
   function savedMode() {
-    const value = location.pathname === '/playlist' ? saved.get(listId()) : '';
+    let value = location.pathname === '/playlist' ? saved.get(listId()) : '';
+    if (value === 'title-asc' || value === 'channel-asc') value = value.replace('-', 'Key-'); // 1.1.0 kaydı
     return MODES.some(([m]) => m === value) ? value : '';
   }
 
@@ -55,7 +64,7 @@
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const isTurkish = () => document.documentElement.lang.toLowerCase().startsWith('tr');
 
-  // ---- Metinleri sayıya çevirme ----
+  // ---- Metinleri okuma ----
 
   function parseDuration(text) {
     const m = text.trim().match(/^(?:(\d+):)?(\d{1,2}):(\d{2})$/);
@@ -68,15 +77,35 @@
     if (!/görüntüleme|izlenme|views?\b/.test(t)) return null;
     const m = t.match(/(\d[\d.,]*)\s*(milyar|milyon|bin|mr|mn|billion|million|thousand|[kmb])?(?![a-zçğıöşü])/);
     if (!m) return /yok|\bno\b/.test(t) ? 0 : null;
-    if (!m[2]) return Number(m[1].replace(/[.,]/g, ''));
+    return toNumber(m[1], m[2]);
+  }
+
+  // "Ateş Akıncı • 6,4 B • 2 yıl önce": sayının yanında "görüntüleme" yazmayan görünüm
+  function parseBareViews(text) {
+    for (const part of text.replace(/\u00a0/g, ' ').toLowerCase().split('•')) {
+      const m = part.trim().match(/^(\d[\d.,]*)\s*(milyar|milyon|bin|mr|mn|[kmb])?$/);
+      if (m) return toNumber(m[1], m[2]);
+    }
+    return null;
+  }
+
+  function toNumber(digits, suffix) {
+    if (!suffix) return Number(digits.replace(/[.,]/g, ''));
     const unit = {
       bin: 1e3, k: 1e3, thousand: 1e3,
       mn: 1e6, m: 1e6, milyon: 1e6, million: 1e6,
       mr: 1e9, milyar: 1e9, billion: 1e9,
       b: isTurkish() ? 1e3 : 1e9, // Türkçede "B" = bin, İngilizcede milyar
-    }[m[2]];
-    return Number(m[1].replace(',', '.')) * unit;
+    }[suffix];
+    return Number(digits.replace(',', '.')) * unit;
   }
+
+  // Baştaki tırnak, emoji, parantez gibi işaretler ve süslü harfler sıralamayı bozmasın
+  function sortKey(text) {
+    const t = text.normalize('NFKC');
+    return t.replace(/^[^\p{L}\p{N}]+/u, '') || t;
+  }
+  const collator = new Intl.Collator('tr', { numeric: true, sensitivity: 'base' });
 
   // ---- Sayfayı okuma ----
 
@@ -106,11 +135,15 @@
       info.views = parseViews(el.getAttribute('aria-label') || '') ?? parseViews(el.textContent);
       if (info.views !== null) break;
     }
+    const meta = item.querySelector('yt-content-metadata-view-model, #video-info')?.textContent || '';
+    if (info.views === null) info.views = parseBareViews(meta);
     info.title = (item.querySelector('h3 a, #video-title')?.textContent || '').trim();
     info.channel = (
-      item.querySelector('yt-content-metadata-view-model a[href^="/@"], yt-content-metadata-view-model a[href^="/channel/"], ytd-channel-name a')
-        ?.textContent || ''
+      item.querySelector('ytd-channel-name a, a[href^="/@"], a[href^="/channel/"], a[href^="/c/"], a[href^="/user/"]')
+        ?.textContent || (meta.includes('•') ? meta.split('•')[0] : '')
     ).trim();
+    info.titleKey = sortKey(info.title);
+    info.channelKey = sortKey(info.channel);
     if (info.duration !== null && info.views !== null) cache.set(cell, info);
     return info;
   }
@@ -129,7 +162,7 @@
     const noX = x === null || x === '';
     const noY = y === null || y === '';
     if (noX || noY) return noX - noY; // bilgisi olmayanlar hep sonda
-    return dir * (typeof x === 'string' ? x.localeCompare(y, 'tr') : x - y);
+    return dir * (typeof x === 'string' ? collator.compare(x, y) : x - y);
   }
 
   function applySort() {
@@ -235,12 +268,35 @@
     select.addEventListener('change', () => {
       mode = select.value;
       saveMode();
+      updateNativeMenu();
       start();
     });
     const status = document.createElement('span');
     status.setAttribute('role', 'status');
     bar.append(select, status);
     host.prepend(bar);
+  }
+
+  // Bizim sıralama açıkken YouTube'un sıralama menüsü etkisiz kalır ve kafa karıştırır; gizle.
+  // Menü sınıf adıyla değil yazısıyla bulunur, çünkü YouTube sınıf adlarını sık değiştiriyor.
+  function updateNativeMenu() {
+    const host = document.getElementById('yls-bar')?.parentElement;
+    if (!host) return;
+    const onlyLabels = (el) => {
+      let text = el.textContent.replace(/\s+/g, ' ').trim();
+      if (!text || text.length > 400) return false;
+      for (const label of NATIVE) text = text.replaceAll(label, '');
+      return !text.trim();
+    };
+    for (const el of host.querySelectorAll('.yls-native')) {
+      if (!mode || !onlyLabels(el)) el.classList.remove('yls-native');
+    }
+    if (!mode) return;
+    for (let el of host.querySelectorAll('button, [role="button"], [role="combobox"], tp-yt-paper-button')) {
+      if (list.contains(el) || el.closest('#yls-bar, .yls-native') || !onlyLabels(el)) continue;
+      while (el.parentElement !== host && onlyLabels(el.parentElement)) el = el.parentElement;
+      el.classList.add('yls-native');
+    }
   }
 
   // Sayfa değiştikçe (başka liste, silinen video, YouTube'un kendi sıralaması) güncel tutar.
@@ -256,6 +312,7 @@
       list = found;
     }
     ensureBar();
+    updateNativeMenu();
     if (!mode || (loading && !changed)) return;
     if (changed || (moreCell() && !stalled)) start();
     else {
@@ -279,17 +336,22 @@
     schedule();
   });
 
-  // Sıralı görünümde sürükleme, gerçek listeyi yanlış yere taşırdı.
-  document.addEventListener(
-    'dragstart',
-    (e) => {
-      if (mode && list?.contains(e.target)) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-      }
-    },
-    true
-  );
+  // Sıralı görünümde sürükleme gerçek listeyi yanlış yere taşırdı: küçük resmin solundaki
+  // tutamacı ve tarayıcının kendi sürüklemesini durdur.
+  function blockDrag(e) {
+    if (!mode || !list?.contains(e.target)) return;
+    if (e.type !== 'dragstart') {
+      const cell = [...list.children].find((c) => c.contains(e.target));
+      const thumb = cell?.querySelector('yt-thumbnail-view-model, ytd-thumbnail');
+      const x = e.touches?.[0]?.clientX ?? e.clientX;
+      if (!thumb || x >= thumb.getBoundingClientRect().left - 4) return;
+    }
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }
+  for (const type of ['dragstart', 'pointerdown', 'mousedown', 'touchstart']) {
+    window.addEventListener(type, blockDrag, { capture: true, passive: false });
+  }
 
   new MutationObserver((records) => {
     if (location.pathname !== '/playlist') return;
