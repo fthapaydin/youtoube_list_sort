@@ -17,6 +17,12 @@
     ['channelKey-asc', 'Kanal (A-Z)'],
   ];
 
+  const GONE_MODES = [
+    ['', 'Silinenler: gizli'],
+    ['show', 'Silinenler: göster'],
+    ['only', 'Yalnızca silinenler'],
+  ];
+
   // YouTube'un kendi sıralama menüsündeki yazılar (bkz. updateNativeMenu)
   const NATIVE = [
     'Manuel', 'Eklendiği tarih (en yeni)', 'Eklendiği tarih (en eski)', 'En popüler',
@@ -55,6 +61,9 @@
   }
 
   let mode = savedMode();
+  let gone = ''; // silinen/gizli videolar: '' gizli, 'show' göster, 'only' yalnızca onlar
+  let goneLoaded = false; // YouTube'dan silinenleri de içeren liste istendi ve geldi
+  let goneRequest = null; // istek sürerken geçilecek seçenek
   let run = 0; // artınca devam eden yükleme iptal olur
   let loading = false;
   let stalled = false; // YouTube devamını vermedi; kendiliğinden yeniden deneme
@@ -143,6 +152,9 @@
       item.querySelector('ytd-channel-name a, a[href^="/@"], a[href^="/channel/"], a[href^="/c/"], a[href^="/user/"]')
         ?.textContent || (meta.includes('•') ? meta.split('•')[0] : '')
     ).trim();
+    // Silinen veya gizliye alınan videoların süresi, adı ve kanalı gelmez
+    info.gone = info.duration === null && (!info.title || /^\[.*(video|vidéo).*\]$/i.test(info.title));
+    if (info.gone) info.views = null;
     info.titleKey = sortKey(info.title);
     info.channelKey = sortKey(info.channel);
     if (info.duration !== null && info.views !== null) cache.set(cell, info);
@@ -156,7 +168,11 @@
 
   // ---- Sıralama ----
 
+  const isActive = () => mode !== '' || gone === 'only';
+
   function compare(a, b, key, dir) {
+    if (a.info.gone !== b.info.gone) return a.info.gone - b.info.gone; // silinenler sonda
+    if (!key) return 0;
     const x = a.info[key];
     const y = b.info[key];
     const noX = x === null || x === '';
@@ -166,7 +182,7 @@
   }
 
   function applySort() {
-    if (!list || !mode) return;
+    if (!list || !isActive()) return;
     const [key, direction] = mode.split('-');
     const rows = readAll().sort((a, b) => compare(a, b, key, direction === 'asc' ? 1 : -1));
     const place = new Map(rows.map((r, i) => [r.cell, String(i)]));
@@ -178,9 +194,79 @@
     list.classList.add('yls-sorted');
   }
 
+  // Silinen videoları seçime göre gösterir/gizler ve boş satırlarına açıklama ekler.
+  function updateGone() {
+    if (!list) return;
+    list.classList.toggle('yls-gone-only', gone === 'only');
+    list.classList.toggle('yls-gone-hide', goneLoaded && !gone);
+    for (const { cell, info } of readAll()) {
+      cell.classList.toggle('yls-gone', info.gone);
+      const id = info.gone ? new URLSearchParams(info.href.split('?')[1]).get('v') : null;
+      const label = cell.querySelector('.yls-label');
+      if (label && label.dataset.id === id) continue;
+      label?.remove();
+      if (!id) continue;
+      const box = cell.querySelector('.ytLockupMetadataViewModelTextContainer, #meta');
+      if (!box) continue;
+      const el = document.createElement('div');
+      el.className = 'yls-label';
+      el.dataset.id = id;
+      const link = document.createElement('a');
+      link.href = `https://web.archive.org/web/2/https://www.youtube.com/watch?v=${id}`;
+      link.target = '_blank';
+      link.rel = 'noreferrer';
+      link.textContent = 'Arşivde ara';
+      link.title = 'Videonun eski adını archive.org üzerinde arar';
+      el.append(info.title || 'Silinmiş veya gizli video', ' · ', link);
+      box.prepend(el);
+    }
+  }
+
+  // YouTube'un "Kullanılamayan videoları göster" komutunun aynısı.
+  function requestGone(next) {
+    const id = listId();
+    goneRequest = next;
+    setStatus('Silinen videolar getiriliyor…');
+    document.querySelector('ytd-app')?.dispatchEvent(
+      new CustomEvent('yt-navigate', {
+        bubbles: true,
+        composed: true,
+        detail: {
+          endpoint: {
+            commandMetadata: {
+              webCommandMetadata: {
+                url: `/playlist?list=${id}`,
+                webPageType: 'WEB_PAGE_TYPE_PLAYLIST',
+                rootVe: 5754,
+                apiUrl: '/youtubei/v1/browse',
+              },
+            },
+            browseEndpoint: { browseId: `VL${id}`, params: 'wgYCCAA%3D' },
+          },
+        },
+      })
+    );
+    setTimeout(() => {
+      if (goneRequest !== next || listId() !== id) return;
+      goneRequest = null;
+      const select = document.getElementById('yls-gone');
+      if (select) select.value = gone;
+      setStatus('YouTube silinen videoları getirmedi, tekrar dene.');
+    }, STALL_MS);
+  }
+
+  function setGone(next) {
+    if (next && !goneLoaded) {
+      requestGone(next);
+      return;
+    }
+    gone = next;
+    start();
+  }
+
   function clearSort() {
     if (!list) return;
-    list.classList.remove('yls-sorted', 'yls-loading');
+    list.classList.remove('yls-sorted', 'yls-loading', 'yls-gone-only', 'yls-gone-hide');
     for (const cell of list.children) {
       cell.style.order = '';
       cell.classList.remove('yls-top');
@@ -199,8 +285,9 @@
         size = list.childElementCount;
         since = Date.now();
         applySort();
+        updateGone();
         list.classList.add('yls-loading');
-        setStatus(`${readAll().length} video sıralandı, devamı yükleniyor…`);
+        setStatus(`${readAll().length} video tarandı, devamı yükleniyor…`);
       } else if (Date.now() - since > STALL_MS) {
         return false;
       }
@@ -211,7 +298,8 @@
   async function start() {
     const id = ++run;
     clearSort();
-    if (!mode) {
+    updateGone();
+    if (!isActive()) {
       loading = false;
       setStatus('');
       return;
@@ -228,17 +316,22 @@
     stalled = !complete;
     list.classList.remove('yls-loading');
     applySort();
+    updateGone();
     showSummary(complete);
   }
 
   function showSummary(complete) {
     const rows = readAll();
-    const minutes = Math.round(rows.reduce((s, r) => s + (r.info.duration || 0), 0) / 60);
-    const total = minutes >= 60 ? `${Math.floor(minutes / 60)} sa ${minutes % 60} dk` : `${minutes} dk`;
-    setStatus(
-      `${rows.length} video · toplam ${total}` +
-        (complete ? '' : ' · Listenin devamı yüklenemedi, yalnızca bu videolar sıralandı')
-    );
+    const lost = rows.filter((r) => r.info.gone).length;
+    const parts = [];
+    if (gone !== 'only') {
+      const minutes = Math.round(rows.reduce((s, r) => s + (r.info.duration || 0), 0) / 60);
+      const total = minutes >= 60 ? `${Math.floor(minutes / 60)} sa ${minutes % 60} dk` : `${minutes} dk`;
+      parts.push(`${rows.length - lost} video`, `toplam ${total}`);
+    }
+    if (gone) parts.push(lost ? `${lost} silinmiş veya gizli` : 'silinmiş video yok');
+    if (!complete) parts.push('Listenin devamı yüklenemedi, yalnızca bu videolar sıralandı');
+    setStatus(parts.join(' · '));
   }
 
   // ---- Arayüz ----
@@ -266,9 +359,15 @@
       updateNativeMenu();
       start();
     });
+    const goneSelect = document.createElement('select');
+    goneSelect.id = 'yls-gone';
+    goneSelect.setAttribute('aria-label', 'Silinen videolar');
+    for (const [value, label] of GONE_MODES) goneSelect.add(new Option(label, value));
+    goneSelect.value = gone;
+    goneSelect.addEventListener('change', () => setGone(goneSelect.value));
     const status = document.createElement('span');
     status.setAttribute('role', 'status');
-    bar.append(select, status);
+    bar.append(select, goneSelect, status);
     host.prepend(bar);
   }
 
@@ -308,23 +407,35 @@
     }
     ensureBar();
     updateNativeMenu();
-    if (!mode || (loading && !changed)) return;
+    if (!isActive()) {
+      updateGone();
+      if (gone && !hasMore()) showSummary(true);
+      return;
+    }
+    if (loading && !changed) return;
     if (changed || (hasMore() && !stalled)) start();
     else {
       applySort();
+      updateGone();
       showSummary(!stalled);
     }
   }
 
   function schedule() {
-    clearTimeout(timer);
-    timer = setTimeout(refresh, 300);
+    if (timer) return; // sayfa sürekli değişse de en geç 300 ms'de bir çalışsın
+    timer = setTimeout(() => {
+      timer = 0;
+      refresh();
+    }, 300);
   }
 
   document.addEventListener('yt-navigate-finish', () => {
     run++;
     loading = false;
     mode = savedMode();
+    gone = goneRequest || '';
+    goneLoaded = goneRequest !== null;
+    goneRequest = null;
     clearSort();
     list = null;
     document.getElementById('yls-bar')?.remove();
@@ -334,7 +445,7 @@
   // Sıralı görünümde sürükleme gerçek listeyi yanlış yere taşırdı: küçük resmin solundaki
   // tutamacı ve tarayıcının kendi sürüklemesini durdur.
   function blockDrag(e) {
-    if (!mode || !list?.contains(e.target)) return;
+    if (!isActive() || !list?.contains(e.target)) return;
     if (e.type !== 'dragstart') {
       const cell = [...list.children].find((c) => c.contains(e.target));
       const thumb = cell?.querySelector('yt-thumbnail-view-model, ytd-thumbnail');
@@ -351,7 +462,10 @@
   new MutationObserver((records) => {
     if (location.pathname !== '/playlist') return;
     const bar = document.getElementById('yls-bar');
-    if (records.some((r) => !bar?.contains(r.target))) schedule();
+    const ours = (n) => n.nodeType === 1 && (n.id === 'yls-bar' || n.classList.contains('yls-label'));
+    const foreign = (r) =>
+      !bar?.contains(r.target) && ![...r.addedNodes, ...r.removedNodes].every(ours);
+    if (records.some(foreign)) schedule();
   }).observe(document.documentElement, { childList: true, subtree: true });
 
   schedule();

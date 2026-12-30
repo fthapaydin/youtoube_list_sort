@@ -1,5 +1,6 @@
 #yls-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   margin: 12px 24px;
@@ -63,4 +64,26 @@ html[dark] #yls-bar select option {
 /* Yükleme sırasında yalnızca en üstteki satırları çizmek işi hızlandırır. */
 .yls-loading > :not(.yls-top, ytd-continuation-item-renderer, :has(> yt-continuation-item-view-model)) {
   display: none !important;
+}
+
+.yls-gone-hide > .yls-gone,
+.yls-gone-only > :not(.yls-gone, ytd-continuation-item-renderer, :has(> yt-continuation-item-view-model)) {
+  display: none !important;
+}
+
+.yls-label {
+  font: 500 14px/20px Roboto, Arial, sans-serif;
+  color: #606060;
+}
+
+.yls-label a {
+  color: #065fd4;
+}
+
+html[dark] .yls-label {
+  color: #aaa;
+}
+
+html[dark] .yls-label a {
+  color: #3ea6ff;
 }

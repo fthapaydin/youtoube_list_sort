@@ -3,8 +3,10 @@
 YouTube oynatma listelerini süreye, izlenmeye, başlığa veya kanala göre sıralayan Chrome/Edge eklentisi.
 
 - Listenin kendisini değiştirmez, yalnızca ekrandaki görünümü sıralar.
+- Silinen veya gizliye alınan videoları gösterebilir ya da yalnızca onları listeleyebilir. "Arşivde ara" bağlantısı, tıklanırsa videoyu archive.org'da açar.
+- Sıralama açıkken YouTube'un kendi sıralama menüsü gizlenir; "YouTube sırası" seçilince geri gelir.
 - Seçilen sıralama her liste için ayrı ayrı, yalnızca bu tarayıcıda saklanır.
-- Dışarıya veri göndermez.
+- Kendiliğinden dışarıya veri göndermez.
 
 ## Kurulum
 
