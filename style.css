@@ -48,9 +48,17 @@ html[dark] #yls-bar select option {
   flex-direction: column !important;
 }
 
+/* Ekranda olmayan satırları çizdirme: binlerce videoluk listelerde kaydırmayı rahatlatır. */
+.yls-sorted > * {
+  flex-shrink: 0;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 128px;
+  overflow-clip-margin: 16px;
+}
+
 /* YouTube devamını, "devamı" öğesi ekranda görününce yükler. Yükleme sırasında onu
    görünmez biçimde ekranda tutarak sayfayı kaydırmadan tüm listeyi alırız. */
-.yls-loading > :is(ytd-continuation-item-renderer, :has(> yt-continuation-item-view-model)) {
+.yls-loading > .yls-more {
   position: fixed !important;
   top: 80px;
   left: 0;
@@ -61,13 +69,12 @@ html[dark] #yls-bar select option {
   pointer-events: none;
 }
 
-/* Yükleme sırasında yalnızca en üstteki satırları çizmek işi hızlandırır. */
-.yls-loading > :not(.yls-top, ytd-continuation-item-renderer, :has(> yt-continuation-item-view-model)) {
+/* Sıralı görünümde yalnızca açılmış satırlar durur (bkz. showMoreRows). */
+.yls-sorted > :not(.yls-top, .yls-more) {
   display: none !important;
 }
 
-.yls-gone-hide > .yls-gone,
-.yls-gone-only > :not(.yls-gone, ytd-continuation-item-renderer, :has(> yt-continuation-item-view-model)) {
+.yls-gone-hide > .yls-gone {
   display: none !important;
 }
 

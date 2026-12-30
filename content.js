@@ -5,7 +5,7 @@
   const MORE = 'yt-continuation-item-view-model, ytd-continuation-item-renderer';
   const LAST = 2147483647;
   const STALL_MS = 12000;
-  const TOP = 60; // yükleme sürerken ekranda tutulan satır sayısı
+  const STEP = 100; // sıralı görünümde bir seferde açılan satır sayısı
 
   const MODES = [
     ['', 'Sırala: YouTube sırası'],
@@ -69,6 +69,8 @@
   let stalled = false; // YouTube devamını vermedi; kendiliğinden yeniden deneme
   let list = null;
   let timer = 0;
+  let ranked = []; // sıraya dizilmiş satırlar
+  let shown = STEP; // bunlardan ekranda açık olanların sayısı
   const cache = new WeakMap();
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -132,9 +134,9 @@
   function readItem(cell) {
     const item = cell.matches(ITEM) ? cell : cell.querySelector(ITEM);
     if (!item) return null;
-    const href = item.querySelector('a[href*="/watch"], a[href*="/shorts/"]')?.getAttribute('href') || '';
     const known = cache.get(cell);
-    if (known && known.href === href) return known;
+    if (known) return known;
+    const href = item.querySelector('a[href*="/watch"], a[href*="/shorts/"]')?.getAttribute('href') || '';
 
     const info = { href, duration: null, views: null, title: '', channel: '' };
     for (const el of item.querySelectorAll('badge-shape, ytd-thumbnail-overlay-time-status-renderer')) {
@@ -157,14 +159,35 @@
     if (info.gone) info.views = null;
     info.titleKey = sortKey(info.title);
     info.channelKey = sortKey(info.channel);
-    if (info.duration !== null && info.views !== null) cache.set(cell, info);
+    cache.set(cell, info); // satır değişirse onMutations siler
     return info;
   }
 
-  const readAll = () =>
-    [...list.children].map((cell) => ({ cell, info: readItem(cell) })).filter((x) => x.info);
+  function readAll() {
+    const rows = [];
+    for (const cell of list.children) {
+      const info = readItem(cell);
+      if (info) rows.push({ cell, info });
+    }
+    return rows;
+  }
 
-  const hasMore = () => list.querySelector(MORE) !== null;
+  // YouTube'un "devamını yükle" satırı her zaman listenin sonundadır.
+  function moreCell() {
+    for (let c = list.lastElementChild, i = 0; c && i < 3; c = c.previousElementSibling, i++) {
+      if (c.matches(MORE) || c.querySelector(MORE)) return c;
+    }
+    return null;
+  }
+  const hasMore = () => moreCell() !== null;
+
+  function markMore() {
+    const more = moreCell();
+    for (const c of list.querySelectorAll(':scope > .yls-more')) {
+      if (c !== more) c.classList.remove('yls-more');
+    }
+    more?.classList.add('yls-more');
+  }
 
   // ---- Sıralama ----
 
@@ -184,20 +207,33 @@
   function applySort() {
     if (!list || !isActive()) return;
     const [key, direction] = mode.split('-');
-    const rows = readAll().sort((a, b) => compare(a, b, key, direction === 'asc' ? 1 : -1));
-    const place = new Map(rows.map((r, i) => [r.cell, String(i)]));
+    let rows = readAll();
+    if (gone === 'only') rows = rows.filter((r) => r.info.gone);
+    rows.sort((a, b) => compare(a, b, key, direction === 'asc' ? 1 : -1));
+    ranked = rows.map((r) => r.cell);
+    const place = new Map(ranked.map((cell, i) => [cell, String(i)]));
     for (const cell of list.children) {
       const order = place.get(cell) ?? String(LAST);
       if (cell.style.order !== order) cell.style.order = order;
-      cell.classList.toggle('yls-top', loading && Number(order) < TOP);
+      cell.classList.toggle('yls-top', Number(order) < shown);
     }
+    markMore();
     list.classList.add('yls-sorted');
   }
+
+  // Binlerce satırı birden açık tutmak YouTube'u kasar; aşağı indikçe 100'er 100'er aç.
+  function showMoreRows() {
+    if (!list || !isActive()) return;
+    while (shown < ranked.length && list.getBoundingClientRect().bottom < innerHeight * 3) {
+      for (const cell of ranked.slice(shown, shown + STEP)) cell.classList.add('yls-top');
+      shown += STEP;
+    }
+  }
+  window.addEventListener('scroll', showMoreRows, { passive: true });
 
   // Silinen videoları seçime göre gösterir/gizler ve boş satırlarına açıklama ekler.
   function updateGone() {
     if (!list) return;
-    list.classList.toggle('yls-gone-only', gone === 'only');
     list.classList.toggle('yls-gone-hide', goneLoaded && !gone);
     for (const { cell, info } of readAll()) {
       cell.classList.toggle('yls-gone', info.gone);
@@ -266,10 +302,10 @@
 
   function clearSort() {
     if (!list) return;
-    list.classList.remove('yls-sorted', 'yls-loading', 'yls-gone-only', 'yls-gone-hide');
+    list.classList.remove('yls-sorted', 'yls-loading', 'yls-gone-hide');
     for (const cell of list.children) {
       cell.style.order = '';
-      cell.classList.remove('yls-top');
+      cell.classList.remove('yls-top', 'yls-more');
     }
   }
 
@@ -298,6 +334,7 @@
   async function start() {
     const id = ++run;
     clearSort();
+    shown = STEP;
     updateGone();
     if (!isActive()) {
       loading = false;
@@ -386,8 +423,17 @@
       if (!mode || !onlyLabels(el)) el.classList.remove('yls-native');
     }
     if (!mode) return;
-    for (let el of host.querySelectorAll('button, [role="button"], [role="combobox"], tp-yt-paper-button')) {
-      if (list.contains(el) || el.closest('#yls-bar, .yls-native') || !onlyLabels(el)) continue;
+    const buttons = [];
+    const walk = (node) => {
+      for (const el of node.children) {
+        if (el === list || el.id === 'yls-bar' || el.classList.contains('yls-native')) continue;
+        if (el.matches('button, [role="button"], [role="combobox"], tp-yt-paper-button')) buttons.push(el);
+        else walk(el);
+      }
+    };
+    walk(host);
+    for (let el of buttons) {
+      if (el.closest('.yls-native') || !onlyLabels(el)) continue;
       while (el.parentElement !== host && onlyLabels(el.parentElement)) el = el.parentElement;
       el.classList.add('yls-native');
     }
@@ -439,7 +485,7 @@
     clearSort();
     list = null;
     document.getElementById('yls-bar')?.remove();
-    schedule();
+    watch();
   });
 
   // Sıralı görünümde sürükleme gerçek listeyi yanlış yere taşırdı: küçük resmin solundaki
@@ -459,14 +505,65 @@
     window.addEventListener(type, blockDrag, { capture: true, passive: false });
   }
 
-  new MutationObserver((records) => {
-    if (location.pathname !== '/playlist') return;
-    const bar = document.getElementById('yls-bar');
-    const ours = (n) => n.nodeType === 1 && (n.id === 'yls-bar' || n.classList.contains('yls-label'));
-    const foreign = (r) =>
-      !bar?.contains(r.target) && ![...r.addedNodes, ...r.removedNodes].every(ours);
-    if (records.some(foreign)) schedule();
-  }).observe(document.documentElement, { childList: true, subtree: true });
+  // ---- Değişiklikleri izleme ----
 
-  schedule();
+  const isOurs = (n) =>
+    n.nodeType === 1 && (n.id === 'yls-bar' || n.classList.contains('yls-label'));
+
+  // YouTube sayfayı sürekli değiştirir (küçük resimler, üzerine gelince oynayan önizlemeler…).
+  // Bütün listeyi ancak gerçekten gerekince yeniden oku; aksi hâlde uzun listeler kasar.
+  function onMutations(records) {
+    if (!list?.isConnected) {
+      schedule();
+      return;
+    }
+    const bar = document.getElementById('yls-bar');
+    const cells = new Set();
+    let needed = !bar;
+    for (const { target, addedNodes, removedNodes } of records) {
+      if (bar?.contains(target)) continue;
+      if (target === list) {
+        needed = true;
+      } else if (list.contains(target)) {
+        if ([...addedNodes, ...removedNodes].every(isOurs)) continue;
+        let cell = target;
+        while (cell.parentElement !== list) cell = cell.parentElement;
+        cells.add(cell);
+      } else if (mode && !target.contains(list) && bar?.parentElement.contains(target)) {
+        needed = true; // liste başlığı değişti: YouTube'un menüsü yeni gelmiş olabilir
+      }
+    }
+    for (const cell of cells) {
+      const before = cache.get(cell);
+      if (!before) continue;
+      cache.delete(cell);
+      const after = readItem(cell);
+      if (!after) {
+        needed = true;
+        continue;
+      }
+      // Fareyle üzerine gelince süre rozeti geçici olarak kaybolur; bilineni koru.
+      if (after.href === before.href) {
+        after.duration ??= before.duration;
+        after.views ??= before.gone ? null : before.views;
+        after.gone = after.gone && before.gone;
+      }
+      if (['href', 'duration', 'views', 'title', 'channel', 'gone'].some((k) => after[k] !== before[k])) {
+        needed = true;
+      }
+    }
+    if (needed) schedule();
+  }
+
+  // Yalnızca oynatma listesi sayfasında çalış; YouTube'un geri kalanına hiç dokunma.
+  const observer = new MutationObserver(onMutations);
+  function watch() {
+    observer.disconnect();
+    if (location.pathname !== '/playlist') return;
+    const root = document.querySelector('ytd-page-manager') || document.documentElement;
+    observer.observe(root, { childList: true, subtree: true });
+    schedule();
+  }
+
+  watch();
 })();
