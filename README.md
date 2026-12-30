@@ -8,7 +8,7 @@ YouTube oynatma listelerini **süreye, izlenmeye, başlığa veya kanala göre**
 
 ## Neler yapar?
 
-| | |
+| Özellik | Açıklama |
 |---|---|
 | **Sıralama** | Süre (en uzun / en kısa), izlenme (en çok / en az), başlık ve kanal (A-Z) |
 | **Listede arama** | Başlık veya kanal adıyla anında süzer. Türkçe karakter ve büyük/küçük harf fark etmez: `cisini` → `ÇİŞİNİ` |
