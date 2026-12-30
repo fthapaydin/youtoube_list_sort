@@ -69,6 +69,7 @@
   let run = 0; // artınca devam eden yükleme iptal olur
   let loading = false;
   let stalled = false; // YouTube devamını vermedi; kendiliğinden yeniden deneme
+  let trimmed = false; // sıralama kapalı ama tüm liste yüklü: satırlar yine parça parça açılır
   let list = null;
   let timer = 0;
   let ranked = []; // sıraya dizilmiş satırlar
@@ -217,8 +218,8 @@
   }
 
   function compare(a, b, key, dir) {
+    if (!key) return 0; // YouTube sırası
     if (a.info.gone !== b.info.gone) return a.info.gone - b.info.gone; // silinenler sonda
-    if (!key) return 0;
     const x = a.info[key];
     const y = b.info[key];
     const noX = x === null || x === '';
@@ -228,7 +229,7 @@
   }
 
   function applySort() {
-    if (!list || !isActive()) return;
+    if (!list || !(isActive() || trimmed)) return;
     const [key, direction] = mode.split('-');
     const rows = wantedRows();
     rows.sort((a, b) => compare(a, b, key, direction === 'asc' ? 1 : -1));
@@ -245,7 +246,7 @@
 
   // Binlerce satırı birden açık tutmak YouTube'u kasar; aşağı indikçe 100'er 100'er aç.
   function showMoreRows() {
-    if (!list || !isActive()) return;
+    if (!list || !(isActive() || trimmed)) return;
     while (shown < ranked.length && list.getBoundingClientRect().bottom < innerHeight * 3) {
       for (const cell of ranked.slice(shown, shown + STEP)) cell.classList.add('yls-top');
       shown += STEP;
@@ -360,8 +361,11 @@
     updateGone();
     loading = isActive();
     updatePlay();
+    trimmed = !loading && !hasMore() && list.childElementCount > 2 * STEP;
     if (!loading) {
+      applySort();
       setStatus('');
+      if (gone && !hasMore()) showSummary(true);
       return;
     }
     stalled = false;
@@ -523,6 +527,7 @@
     ensureBar();
     updateNativeMenu();
     if (!isActive()) {
+      applySort();
       updateGone();
       if (gone && !hasMore()) showSummary(true);
       return;
@@ -547,6 +552,7 @@
   document.addEventListener('yt-navigate-finish', () => {
     run++;
     loading = false;
+    trimmed = false;
     mode = savedMode();
     goneLoaded = goneRequest?.id === listId(); // istek sürerken başka listeye geçilmiş olabilir
     gone = goneLoaded ? goneRequest.next : '';
