@@ -64,6 +64,7 @@
   let gone = ''; // silinen/gizli videolar: '' gizli, 'show' göster, 'only' yalnızca onlar
   let goneLoaded = false; // YouTube'dan silinenleri de içeren liste istendi ve geldi
   let goneRequest = null; // istek sürerken geçilecek seçenek
+  let query = ''; // listede arama kutusundaki yazı
   let run = 0; // artınca devam eden yükleme iptal olur
   let loading = false;
   let stalled = false; // YouTube devamını vermedi; kendiliğinden yeniden deneme
@@ -119,6 +120,10 @@
   }
   const collator = new Intl.Collator('tr', { numeric: true, sensitivity: 'base' });
 
+  // Aramada büyük/küçük harf ve Türkçe karakter farkı önemsiz: "cisini" → "ÇİŞİNİ"
+  const fold = (text) =>
+    text.normalize('NFKD').replace(/\p{M}/gu, '').toLocaleLowerCase('tr').replace(/ı/g, 'i');
+
   // ---- Sayfayı okuma ----
 
   const page = () =>
@@ -159,6 +164,7 @@
     if (info.gone) info.views = null;
     info.titleKey = sortKey(info.title);
     info.channelKey = sortKey(info.channel);
+    info.search = fold(`${info.title} ${info.channel}`);
     cache.set(cell, info); // satır değişirse onMutations siler
     return info;
   }
@@ -191,7 +197,18 @@
 
   // ---- Sıralama ----
 
-  const isActive = () => mode !== '' || gone === 'only';
+  const isActive = () => mode !== '' || gone === 'only' || query !== '';
+
+  // Seçeneklere ve aramaya uyan satırlar
+  function wantedRows() {
+    const words = fold(query).split(/\s+/).filter(Boolean);
+    return readAll().filter(
+      ({ info }) =>
+        (gone !== 'only' || info.gone) &&
+        (gone || !goneLoaded || !info.gone) &&
+        words.every((w) => info.search.includes(w))
+    );
+  }
 
   function compare(a, b, key, dir) {
     if (a.info.gone !== b.info.gone) return a.info.gone - b.info.gone; // silinenler sonda
@@ -207,8 +224,7 @@
   function applySort() {
     if (!list || !isActive()) return;
     const [key, direction] = mode.split('-');
-    let rows = readAll();
-    if (gone === 'only') rows = rows.filter((r) => r.info.gone);
+    const rows = wantedRows();
     rows.sort((a, b) => compare(a, b, key, direction === 'asc' ? 1 : -1));
     ranked = rows.map((r) => r.cell);
     const place = new Map(ranked.map((cell, i) => [cell, String(i)]));
@@ -261,7 +277,7 @@
   // YouTube'un "Kullanılamayan videoları göster" komutunun aynısı.
   function requestGone(next) {
     const id = listId();
-    goneRequest = next;
+    goneRequest = { id, next };
     setStatus('Silinen videolar getiriliyor…');
     document.querySelector('ytd-app')?.dispatchEvent(
       new CustomEvent('yt-navigate', {
@@ -283,7 +299,7 @@
       })
     );
     setTimeout(() => {
-      if (goneRequest !== next || listId() !== id) return;
+      if (goneRequest?.id !== id || goneRequest.next !== next) return;
       goneRequest = null;
       const select = document.getElementById('yls-gone');
       if (select) select.value = gone;
@@ -351,6 +367,11 @@
       return;
     }
     stalled = !complete;
+    // Yarım çizilmişken okunan satırları bir kez daha oku
+    for (const cell of list.children) {
+      const info = cache.get(cell);
+      if (info && (info.duration === null || !info.title)) cache.delete(cell);
+    }
     list.classList.remove('yls-loading');
     applySort();
     updateGone();
@@ -358,15 +379,16 @@
   }
 
   function showSummary(complete) {
-    const rows = readAll();
+    const rows = isActive() ? wantedRows() : readAll();
     const lost = rows.filter((r) => r.info.gone).length;
     const parts = [];
-    if (gone !== 'only') {
+    if (query && !rows.length) parts.push('Eşleşen video yok');
+    else if (gone !== 'only') {
       const minutes = Math.round(rows.reduce((s, r) => s + (r.info.duration || 0), 0) / 60);
       const total = minutes >= 60 ? `${Math.floor(minutes / 60)} sa ${minutes % 60} dk` : `${minutes} dk`;
       parts.push(`${rows.length - lost} video`, `toplam ${total}`);
     }
-    if (gone) parts.push(lost ? `${lost} silinmiş veya gizli` : 'silinmiş video yok');
+    if (gone && !query) parts.push(lost ? `${lost} silinmiş veya gizli` : 'silinmiş video yok');
     if (!complete) parts.push('Listenin devamı yüklenemedi, yalnızca bu videolar sıralandı');
     setStatus(parts.join(' · '));
   }
@@ -402,9 +424,27 @@
     for (const [value, label] of GONE_MODES) goneSelect.add(new Option(label, value));
     goneSelect.value = gone;
     goneSelect.addEventListener('change', () => setGone(goneSelect.value));
+    const search = document.createElement('input');
+    search.type = 'search';
+    search.placeholder = 'Listede ara';
+    search.setAttribute('aria-label', 'Listede başlık veya kanal ara');
+    search.value = query;
+    let typing = 0;
+    search.addEventListener('input', () => {
+      clearTimeout(typing);
+      typing = setTimeout(() => {
+        if (query === search.value.trim() || !search.isConnected) return;
+        query = search.value.trim();
+        start();
+      }, 250);
+    });
+    // Yazarken YouTube'un klavye kısayolları çalışmasın
+    for (const type of ['keydown', 'keypress', 'keyup']) {
+      search.addEventListener(type, (e) => e.stopPropagation());
+    }
     const status = document.createElement('span');
     status.setAttribute('role', 'status');
-    bar.append(select, goneSelect, status);
+    bar.append(select, goneSelect, search, status);
     host.prepend(bar);
   }
 
@@ -479,8 +519,9 @@
     run++;
     loading = false;
     mode = savedMode();
-    gone = goneRequest || '';
-    goneLoaded = goneRequest !== null;
+    goneLoaded = goneRequest?.id === listId(); // istek sürerken başka listeye geçilmiş olabilir
+    gone = goneLoaded ? goneRequest.next : '';
+    if (!goneLoaded) query = '';
     goneRequest = null;
     clearSort();
     list = null;
