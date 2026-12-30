@@ -1,0 +1,57 @@
+#yls-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 12px 24px;
+  font-family: Roboto, Arial, sans-serif;
+  font-size: 14px;
+  color: #606060;
+}
+
+#yls-bar select {
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 8px;
+  font: 500 14px Roboto, Arial, sans-serif;
+  color: #0f0f0f;
+  background: #f2f2f2;
+  cursor: pointer;
+}
+
+#yls-bar select option {
+  color: #0f0f0f;
+  background: #fff;
+}
+
+html[dark] #yls-bar {
+  color: #aaa;
+}
+
+html[dark] #yls-bar select {
+  color: #f1f1f1;
+  background: #272727;
+}
+
+html[dark] #yls-bar select option {
+  color: #f1f1f1;
+  background: #282828;
+}
+
+/* Videolar yerinden taşınmaz; yalnızca görünüm sırası (order) değişir. */
+.yls-sorted {
+  display: flex !important;
+  flex-direction: column !important;
+}
+
+/* YouTube devamını, bu öğe ekranda görününce yükler. Yükleme sırasında onu
+   görünmez biçimde ekranda tutarak sayfayı kaydırmadan tüm listeyi alırız. */
+.yls-loading > .yls-more {
+  position: fixed !important;
+  top: 80px;
+  left: 0;
+  width: 200px;
+  height: 100px;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
