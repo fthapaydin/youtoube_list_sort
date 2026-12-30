@@ -47,9 +47,9 @@ html[dark] #yls-bar select option {
   flex-direction: column !important;
 }
 
-/* YouTube devamını, bu öğe ekranda görününce yükler. Yükleme sırasında onu
+/* YouTube devamını, "devamı" öğesi ekranda görününce yükler. Yükleme sırasında onu
    görünmez biçimde ekranda tutarak sayfayı kaydırmadan tüm listeyi alırız. */
-.yls-loading > .yls-more {
+.yls-loading > :is(ytd-continuation-item-renderer, :has(> yt-continuation-item-view-model)) {
   position: fixed !important;
   top: 80px;
   left: 0;
@@ -58,4 +58,9 @@ html[dark] #yls-bar select option {
   overflow: hidden;
   opacity: 0;
   pointer-events: none;
+}
+
+/* Yükleme sırasında yalnızca en üstteki satırları çizmek işi hızlandırır. */
+.yls-loading > :not(.yls-top, ytd-continuation-item-renderer, :has(> yt-continuation-item-view-model)) {
+  display: none !important;
 }

@@ -5,6 +5,7 @@
   const MORE = 'yt-continuation-item-view-model, ytd-continuation-item-renderer';
   const LAST = 2147483647;
   const STALL_MS = 12000;
+  const TOP = 60; // yükleme sürerken ekranda tutulan satır sayısı
 
   const MODES = [
     ['', 'Sırala: YouTube sırası'],
@@ -151,8 +152,7 @@
   const readAll = () =>
     [...list.children].map((cell) => ({ cell, info: readItem(cell) })).filter((x) => x.info);
 
-  const moreCell = () =>
-    [...list.children].find((c) => c.matches(MORE) || c.querySelector(MORE)) || null;
+  const hasMore = () => list.querySelector(MORE) !== null;
 
   // ---- Sıralama ----
 
@@ -173,6 +173,7 @@
     for (const cell of list.children) {
       const order = place.get(cell) ?? String(LAST);
       if (cell.style.order !== order) cell.style.order = order;
+      cell.classList.toggle('yls-top', loading && Number(order) < TOP);
     }
     list.classList.add('yls-sorted');
   }
@@ -182,33 +183,28 @@
     list.classList.remove('yls-sorted', 'yls-loading');
     for (const cell of list.children) {
       cell.style.order = '';
-      cell.classList.remove('yls-more');
+      cell.classList.remove('yls-top');
     }
   }
 
-  // Listenin tamamını yükler. true: hepsi geldi, false: yarıda kaldı, null: iptal.
+  // Listenin tamamını yükler; her gelen parçayı hemen sıraya koyar.
+  // true: hepsi geldi, false: yarıda kaldı, null: iptal.
   async function loadAll(id) {
-    let count = -1;
+    let size = -1;
     let since = Date.now();
     for (;;) {
       if (id !== run || !list?.isConnected) return null;
-      const more = moreCell();
-      for (const c of list.querySelectorAll(':scope > .yls-more')) {
-        if (c !== more) c.classList.remove('yls-more');
-      }
-      if (!more) return true;
-      more.classList.add('yls-more');
-      list.classList.add('yls-loading');
-
-      const now = readAll().length;
-      if (now !== count) {
-        count = now;
+      if (!hasMore()) return true;
+      if (list.childElementCount !== size) {
+        size = list.childElementCount;
         since = Date.now();
-        setStatus(`Liste yükleniyor… ${count} video`);
+        applySort();
+        list.classList.add('yls-loading');
+        setStatus(`${readAll().length} video sıralandı, devamı yükleniyor…`);
       } else if (Date.now() - since > STALL_MS) {
         return false;
       }
-      await sleep(250);
+      await sleep(100);
     }
   }
 
@@ -231,7 +227,6 @@
     }
     stalled = !complete;
     list.classList.remove('yls-loading');
-    moreCell()?.classList.remove('yls-more');
     applySort();
     showSummary(complete);
   }
@@ -314,7 +309,7 @@
     ensureBar();
     updateNativeMenu();
     if (!mode || (loading && !changed)) return;
-    if (changed || (moreCell() && !stalled)) start();
+    if (changed || (hasMore() && !stalled)) start();
     else {
       applySort();
       showSummary(!stalled);
