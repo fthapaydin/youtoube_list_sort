@@ -39,7 +39,7 @@ Listenin kendisi hiç değişmez, yalnızca ekrandaki görünümü sıralanır. 
 ## Sık sorulanlar
 
 **Uzun listede neden bekliyorum?**
-Sıralama için YouTube'un listenin tamamını yüklemesi gerekir ve videolar 100'er 100'er gelir. Sonuçlar bu sırada da sıralı görünür, yükleme bitince kesinleşir.
+Sıralama için YouTube'un listenin tamamını yüklemesi gerekir ve videolar 100'er 100'er gelir. Sonuçlar bu sırada da sıralı görünür, yükleme bitince kesinleşir. "Yalnızca silinenler" daha hızlıdır, çünkü diğer videolar hiç çizilmez.
 
 **YouTube'un "Manuel" sıralama menüsü nereye gitti?**
 Eklentinin sıralaması açıkken gizlenir. "YouTube sırası"nı seçince geri gelir.

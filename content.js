@@ -5,7 +5,8 @@
   const MORE = 'yt-continuation-item-view-model, ytd-continuation-item-renderer';
   const LAST = 2147483647;
   const PLAY_MAX = 50; // YouTube geçici listeye en çok 50 video alıyor
-  const STALL_MS = 12000;
+  const TICK_MS = 100;
+  const STALL_TICKS = 500; // bu kadar gelmezse vazgeç
   const STEP = 100; // sıralı görünümde bir seferde açılan satır sayısı
 
   const MODES = [
@@ -64,10 +65,12 @@
   let mode = savedMode();
   let gone = ''; // silinen/gizli videolar: '' gizli, 'show' göster, 'only' yalnızca onlar
   let goneLoaded = false; // YouTube'dan silinenleri de içeren liste istendi ve geldi
+  let onlyLoaded = false; // gelen listede yalnızca silinenler var (bkz. page.js)
   let goneRequest = null; // istek sürerken geçilecek seçenek
   let query = ''; // listede arama kutusundaki yazı
   let run = 0; // artınca devam eden yükleme iptal olur
   let loading = false;
+  let notice = ''; // özetin yanında bir kez gösterilecek uyarı
   let stalled = false; // YouTube devamını vermedi; kendiliğinden yeniden deneme
   let trimmed = false; // sıralama kapalı ama tüm liste yüklü: satırlar yine parça parça açılır
   let list = null;
@@ -281,11 +284,21 @@
     }
   }
 
-  // YouTube'un "Kullanılamayan videoları göster" komutunun aynısı.
-  function requestGone(next) {
+  // Listeyi YouTube'dan yeniden ister; next doluysa "Kullanılamayan videoları göster"
+  // komutunun aynısıdır. "Yalnızca silinenler"de gerisini page.js hızlandırır.
+  async function requestGone(next) {
     const id = listId();
-    goneRequest = { id, next };
-    setStatus('Silinen videolar getiriliyor…');
+    const request = { id, next };
+    const { dataset } = document.documentElement;
+    goneRequest = request;
+    run++; // süren yükleme bununla yarışmasın
+    loading = false;
+    list?.classList.remove('yls-loading');
+    delete dataset.ylsScanned;
+    if (next === 'only') dataset.ylsOnly = id;
+    else delete dataset.ylsOnly;
+    const waiting = next ? 'Silinen videolar aranıyor…' : 'Liste yükleniyor…';
+    setStatus(waiting);
     document.querySelector('ytd-app')?.dispatchEvent(
       new CustomEvent('yt-navigate', {
         bubbles: true,
@@ -300,22 +313,32 @@
                 apiUrl: '/youtubei/v1/browse',
               },
             },
-            browseEndpoint: { browseId: `VL${id}`, params: 'wgYCCAA%3D' },
+            browseEndpoint: { browseId: `VL${id}`, ...(next && { params: 'wgYCCAA%3D' }) },
           },
         },
       })
     );
-    setTimeout(() => {
-      if (goneRequest?.id !== id || goneRequest.next !== next) return;
-      goneRequest = null;
-      const select = document.getElementById('yls-gone');
-      if (select) select.value = gone;
-      setStatus('YouTube silinen videoları getirmedi, tekrar dene.');
-    }, STALL_MS);
+    let scanned;
+    for (let idle = 0; idle < STALL_TICKS; idle++) {
+      await sleep(TICK_MS);
+      if (goneRequest !== request) return; // geldi ya da başka sayfaya geçildi
+      if (dataset.ylsScanned === scanned) continue;
+      scanned = dataset.ylsScanned;
+      idle = 0;
+      setStatus(`${waiting} ${scanned} video tarandı`);
+    }
+    goneRequest = null;
+    delete dataset.ylsOnly;
+    const select = document.getElementById('yls-gone');
+    if (select) select.value = gone;
+    notice = 'YouTube listeyi getirmedi, tekrar dene';
+    if (isActive()) start();
+    else setStatus(notice);
   }
 
   function setGone(next) {
-    if (next && !goneLoaded) {
+    const ready = goneLoaded && !onlyLoaded && !(next === 'only' && hasMore());
+    if (goneRequest || (next ? !ready : onlyLoaded)) {
       requestGone(next);
       return;
     }
@@ -332,25 +355,30 @@
     }
   }
 
+  // Yarıda kalan yüklemeyi sekmeye dönülünce sürdür.
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && stalled && !loading && !goneRequest && isActive() && list?.isConnected) start();
+  });
+
   // Listenin tamamını yükler; her gelen parçayı hemen sıraya koyar.
   // true: hepsi geldi, false: yarıda kaldı, null: iptal.
   async function loadAll(id) {
     let size = -1;
-    let since = Date.now();
+    let idle = 0; // saat yerine tur sayılır: YouTube donunca veya sekme arkadayken süre işlemez
     for (;;) {
       if (id !== run || !list?.isConnected) return null;
       if (!hasMore()) return true;
       if (list.childElementCount !== size) {
         size = list.childElementCount;
-        since = Date.now();
+        idle = 0;
         applySort();
         updateGone();
         list.classList.add('yls-loading');
         setStatus(`${readAll().length} video tarandı, devamı yükleniyor…`);
-      } else if (Date.now() - since > STALL_MS) {
+      } else if (!document.hidden && ++idle >= STALL_TICKS) {
         return false;
       }
-      await sleep(100);
+      await sleep(TICK_MS);
     }
   }
 
@@ -400,6 +428,8 @@
     }
     if (gone && !query) parts.push(lost ? `${lost} silinmiş veya gizli` : 'silinmiş video yok');
     if (!complete) parts.push('Listenin devamı yüklenemedi, yalnızca bu videolar sıralandı');
+    if (notice) parts.push(notice);
+    notice = '';
     setStatus(parts.join(' · '));
     updatePlay();
   }
@@ -514,6 +544,7 @@
 
   // Sayfa değiştikçe (başka liste, silinen video, YouTube'un kendi sıralaması) güncel tutar.
   function refresh() {
+    if (goneRequest) return; // liste birazdan yenilenecek
     const found = findList();
     if (!found) {
       if (!page()) document.getElementById('yls-bar')?.remove();
@@ -554,9 +585,13 @@
     loading = false;
     trimmed = false;
     mode = savedMode();
-    goneLoaded = goneRequest?.id === listId(); // istek sürerken başka listeye geçilmiş olabilir
-    gone = goneLoaded ? goneRequest.next : '';
-    if (!goneLoaded) query = '';
+    stalled = false;
+    delete document.documentElement.dataset.ylsOnly;
+    const ours = goneRequest?.id === listId(); // istek sürerken başka listeye geçilmiş olabilir
+    gone = ours ? goneRequest.next : '';
+    goneLoaded = gone !== '';
+    onlyLoaded = gone === 'only';
+    if (!ours) query = '';
     goneRequest = null;
     clearSort();
     list = null;
