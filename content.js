@@ -639,7 +639,7 @@
         let cell = target;
         while (cell.parentElement !== list) cell = cell.parentElement;
         cells.add(cell);
-      } else if (mode && !target.contains(list) && bar?.parentElement.contains(target)) {
+      } else if (mode && !target.contains(list) && bar?.parentElement?.contains(target)) {
         needed = true; // liste başlığı değişti: YouTube'un menüsü yeni gelmiş olabilir
       }
     }
