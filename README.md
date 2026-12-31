@@ -1,17 +1,13 @@
 <div align="center">
 
-<img src="docs/logo.svg" width="104" alt="YouTube Liste Sıralama logosu">
-
-# YouTube Liste Sıralama
-
-**Upuzun YouTube oynatma listelerini süreye, izlenmeye, başlığa veya kanala göre sırala.**
+<img src="docs/kapak.svg" alt="YouTube Liste Sıralama: upuzun oynatma listelerini istediğin gibi sırala">
 
 ![Chrome 111+](https://img.shields.io/badge/Chrome-111%2B-4285F4?logo=googlechrome&logoColor=white)
 ![Edge](https://img.shields.io/badge/Edge-destekleniyor-0078D7)
 ![Manifest V3](https://img.shields.io/badge/Manifest-V3-34A853)
 ![Veri toplamaz](https://img.shields.io/badge/veri_toplama-yok-555)
 
-[Kurulum](#kurulum) · [Güncelleme](#güncelleme) · [Sık sorulanlar](#sık-sorulanlar) · [English](#english)
+**[⬇️ İndir](https://github.com/fthapaydin/youtoube_list_sort/archive/refs/heads/main.zip)** · [Kurulum](#kurulum) · [Güncelleme](#güncelleme) · [Sık sorulanlar](#sık-sorulanlar) · [English](#english)
 
 <img src="docs/tanitim.gif" alt="Bir listenin süreye ve izlenmeye göre sıralanması, sonra listede arama yapılması">
 
@@ -19,18 +15,37 @@
 
 ## Neler yapar?
 
-- **↕️ Sıralar:** en uzun, en kısa, en çok izlenen, en az izlenen, başlık (A-Z), kanal (A-Z).
-- **🔎 Listede arar:** başlığa veya kanala göre anında süzer. Türkçe karakter fark etmez: `cisini` yazınca `ÇİŞİNİ` de çıkar.
-- **▶️ Bu sırayla oynatır:** videoları ekranda gördüğün sırayla yeni sekmede açar (bir seferde en çok 50 video).
-- **👻 Silinenleri bulur:** silinmiş veya gizliye alınmış videoları gösterir, archive.org'da aramak için bağlantı verir.
-- **⏱️ Toplar:** listedeki video sayısını ve toplam süreyi yazar.
+<table>
+<tr>
+<td width="50%" valign="top">
+<img src="docs/sirala.png" alt="En çok izlenene göre sıralanmış liste">
+<h3>Sıralar</h3>
+Süreye, izlenmeye, başlığa veya kanala göre. Seçimin her liste için ayrı hatırlanır.
+</td>
+<td width="50%" valign="top">
+<img src="docs/ara.png" alt="Listede puzzle kelimesinin aranması">
+<h3>Listede arar</h3>
+Başlığa veya kanala göre süzer. Türkçe karakter fark etmez: <code>cisini</code> yazınca <code>ÇİŞİNİ</code> de çıkar.
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<img src="docs/oynat.png" alt="Listeyi ekrandaki sırayla oynatan düğme">
+<h3>Bu sırayla oynatır</h3>
+Videoları ekranda gördüğün sırayla yeni sekmede açar. Bir seferde en çok 50 video.
+</td>
+<td width="50%" valign="top">
+<img src="docs/silinenler.png" alt="Silinen videoların arşiv bağlantısıyla göründüğü liste">
+<h3>Silinenleri bulur</h3>
+Silinmiş veya gizliye alınmış videoları gösterir, archive.org'da aramak için bağlantı verir.
+</td>
+</tr>
+</table>
+
+Listedeki video sayısını ve toplam süreyi de yazar.
 
 > [!NOTE]
-> Listenin kendisi hiç değişmez, yalnızca ekrandaki görünümü sıralanır. Seçtiğin sıralama her liste için ayrı hatırlanır.
-
-<div align="center">
-<img src="docs/silinenler.png" width="720" alt="Silinen videoların arşiv bağlantısıyla birlikte göründüğü bir liste">
-</div>
+> Listenin kendisi hiç değişmez, yalnızca ekrandaki görünümü sıralanır.
 
 ## Kurulum
 
@@ -59,7 +74,7 @@
 <details>
 <summary><b>Uzun listede neden bekliyorum?</b></summary>
 
-Doğru sıralamak için listenin tamamını bilmek gerekir ve YouTube videoları 100'er 100'er verir. Eklenti bunları arka planda tarar (kabaca 1000 video için 5 saniye), sonra hepsini tek seferde sıralı gösterir. Tarama bitince sıralamayı değiştirmek bir saniyeden kısa sürer.
+Doğru sıralamak için listenin tamamını bilmek gerekir ve YouTube videoları 100'er 100'er verir. Eklenti bunları arka planda tarar (bilgisayarına göre 1000 video için yaklaşık 5-10 saniye), sonra hepsini tek seferde sıralı gösterir. Sonradan sıralamayı değiştirmek daha kısa sürer, çünkü liste yeniden taranmaz.
 </details>
 
 <details>
