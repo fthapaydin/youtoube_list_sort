@@ -22,7 +22,7 @@
   const TOKEN = 'yls-';
 
   const root = document.documentElement;
-  let original = null; // YouTube'un kullandığı fetch
+  const original = window.fetch;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   // ---- YouTube'un verisini okuma ----
@@ -267,13 +267,7 @@
     return response;
   }
 
-  // YouTube fetch'i tarayıcının özgün hâline döndürebilir; her açılıştan önce yerimizi al.
-  function install() {
-    if (window.fetch === ourFetch || !/\[native code\]/.test(Function.prototype.toString.call(window.fetch))) return;
-    original = window.fetch;
-    window.fetch = ourFetch;
-  }
-  original = window.fetch;
+  // Başka eklentiler (ör. AdBlock) bunun üstüne kendi sarmalını koyabilir; sakın geri alma,
+  // yoksa iki sarmal birbirini sonsuza kadar çağırır.
   window.fetch = ourFetch;
-  window.addEventListener('yt-navigate', install, true);
 })();
