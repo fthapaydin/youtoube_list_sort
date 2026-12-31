@@ -49,11 +49,63 @@
   const fold = (text) =>
     text.normalize('NFKD').replace(/\p{M}/gu, '').toLocaleLowerCase('tr').replace(/ı/g, 'i');
 
-  // { duration, views, title, channel } bilgisine sıralama ve arama için gerekenleri ekler.
+  // ---- Silinmiş mi, gizli mi? ----
+  // Kendi listelerinde YouTube adın yerine "[Gizli video]" ya da "[Silinen video]" yazar.
+  // Başkalarının listelerinde sebep gelmez; videonun bilgi adresi gizliye 403, silinene 404 verir.
+
+  const send = globalThis.fetch.bind(globalThis);
+  const ASK_AT_ONCE = 8;
+  const kinds = new Map(); // video → true: gizli, false: silinmiş, null: anlaşılamadı
+  const asking = new Map();
+  const line = [];
+  let free = ASK_AT_ONCE;
+
+  function kindFromTitle(title) {
+    if (/gizli|private/i.test(title)) return true;
+    return /silin|deleted/i.test(title) ? false : null;
+  }
+
+  async function ask(id) {
+    if (free) free--;
+    else await new Promise((r) => line.push(r));
+    let kind = null;
+    try {
+      const url = encodeURIComponent(`https://www.youtube.com/watch?v=${id}`);
+      const { status } = await send(`https://www.youtube.com/oembed?format=json&url=${url}`, {
+        credentials: 'omit',
+        signal: AbortSignal.timeout(8000),
+      });
+      if (status === 401 || status === 403) kind = true;
+      else if (status === 400 || status === 404) kind = false;
+    } catch {
+      // bağlantı koptu: "silinmiş veya gizli" olarak kalır
+    }
+    kinds.set(id, kind);
+    if (line.length) line.shift()();
+    else free++;
+  }
+
+  // Sebebi bilinmeyen kayıp videoları sorar; yeni bir şey öğrenildiyse true döner.
+  async function identify(infos) {
+    const open = infos.filter((i) => i.gone && i.secret === null && i.id && kinds.get(i.id) !== null);
+    await Promise.all(
+      open.map(({ id }) => {
+        if (!kinds.has(id) && !asking.has(id)) asking.set(id, ask(id));
+        return asking.get(id);
+      })
+    );
+    for (const info of open) info.secret = kinds.get(info.id) ?? null;
+    return open.some((i) => i.secret !== null);
+  }
+
+  const learn = (known) => Object.entries(known).forEach(([id, kind]) => kinds.set(id, kind));
+
+  // { id, duration, views, title, channel } bilgisine sıralama ve arama için gerekenleri ekler.
   function complete(info) {
     // Silinen veya gizliye alınan videoların süresi, adı ve kanalı gelmez
     info.gone = info.duration === null && (!info.title || /^\[.*(video|vidéo).*\]$/i.test(info.title));
     if (info.gone) info.views = null;
+    info.secret = info.gone ? kindFromTitle(info.title) ?? kinds.get(info.id) ?? null : false;
     info.titleKey = sortKey(info.title);
     info.channelKey = sortKey(info.channel);
     info.search = fold(`${info.title} ${info.channel}`);
@@ -71,18 +123,35 @@
     return dir * (typeof x === 'string' ? collator.compare(x, y) : x - y);
   }
 
+  // Kayıp videolar seçimi: '' gösterme, 'show' hepsiyle birlikte, 'deleted' / 'private' yalnızca onlar
+  const SHOWN = {
+    '': (i) => !i.gone,
+    show: () => true,
+    deleted: (i) => i.gone && i.secret !== true,
+    private: (i) => i.gone && i.secret === true,
+  };
+
   // rows: [{ info, … }]; seçeneklere uyanları istenen sırayla döndürür.
   function arrange(rows, { mode, gone, query }) {
     const words = fold(query).split(/\s+/).filter(Boolean);
     const [key, direction] = mode.split('-');
     const dir = direction === 'asc' ? 1 : -1;
     return rows
-      .filter(
-        ({ info }) =>
-          (gone !== 'only' || info.gone) && (gone || !info.gone) && words.every((w) => info.search.includes(w))
-      )
+      .filter(({ info }) => SHOWN[gone](info) && words.every((w) => info.search.includes(w)))
       .sort((a, b) => compare(a.info, b.info, key, dir));
   }
 
-  globalThis.ylsShared = { parseDuration, parseViews, parseBareViews, complete, arrange };
+  // Durum yazısı için sayılar
+  function tally(rows) {
+    const lost = rows.filter((r) => r.info.gone);
+    return {
+      count: rows.length - lost.length,
+      seconds: rows.reduce((s, r) => s + (r.info.duration || 0), 0),
+      lost: lost.length,
+      deleted: lost.filter((r) => r.info.secret === false).length,
+      secret: lost.filter((r) => r.info.secret === true).length,
+    };
+  }
+
+  globalThis.ylsShared = { parseDuration, parseViews, parseBareViews, complete, arrange, identify, learn, tally };
 })();

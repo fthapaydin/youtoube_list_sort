@@ -35,9 +35,9 @@ Başlığa veya kanala göre süzer. Türkçe karakter fark etmez: <code>cisini<
 Videoları ekranda gördüğün sırayla yeni sekmede açar. Bir seferde en çok 50 video.
 </td>
 <td width="50%" valign="top">
-<img src="docs/silinenler.png" alt="Silinen videoların arşiv bağlantısıyla göründüğü liste">
-<h3>Silinenleri bulur</h3>
-Silinmiş veya gizliye alınmış videoları gösterir, archive.org'da aramak için bağlantı verir.
+<img src="docs/silinenler.png" alt="Silinen ve gizli videoların arşiv bağlantısıyla göründüğü liste">
+<h3>Silinenleri ve gizlileri bulur</h3>
+İkisini birlikte ya da ayrı ayrı gösterir, archive.org'da aramak için bağlantı verir.
 </td>
 </tr>
 </table>
@@ -90,9 +90,15 @@ YouTube sayıları yuvarlar ("1,2 Mn" gibi), eklenti de bu yuvarlanmış değerl
 </details>
 
 <details>
+<summary><b>Gizli videoyu izleyebilir miyim?</b></summary>
+
+Hayır. Gizli videoyu yalnızca sahibi ve izin verdiği kişiler açabilir. Eklenti listende hangi videoların gizliye alındığını gösterir; eski adını "Arşivde ara" ile bulmayı deneyebilirsin.
+</details>
+
+<details>
 <summary><b>Verilerim bir yere gidiyor mu?</b></summary>
 
-Hayır. Eklenti yalnızca YouTube'da çalışır ve seçimlerini tarayıcında saklar. Sıralarken listeyi YouTube'un kendisinden ister, başka hiçbir yere veri göndermez. "Arşivde ara" bağlantısına basarsan video archive.org'da açılır.
+Hayır. Eklenti yalnızca YouTube'da çalışır ve seçimlerini tarayıcında saklar. Listeyi ve bir videonun silinmiş mi gizli mi olduğunu YouTube'un kendisinden sorar, başka hiçbir yere veri göndermez. "Arşivde ara" bağlantısına basarsan video archive.org'da açılır.
 </details>
 
 <details>
@@ -108,7 +114,7 @@ Adds a toolbar above any YouTube playlist to:
 - **sort** by duration, views, title or channel
 - **search** within the playlist
 - **play** the videos in the order shown (up to 50 at a time)
-- **reveal** deleted or private videos
+- **reveal** deleted and private videos, together or separately
 
 Your playlist itself is never modified, and no data is sent anywhere except YouTube. The interface is in Turkish; view counts are read correctly when YouTube is set to Turkish or English.
 

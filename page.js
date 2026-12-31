@@ -7,11 +7,11 @@
 //   data-yls-want     istenen görünüm: { id, mode, gone, query }
 //   data-yls-stay     sürüyorsa liste kendi üstüne yenileniyor
 //   data-yls-scanned  şimdiye kadar taranan video sayısı
-//   data-yls-result   hazır görünümün özeti: { want, count, lost, seconds, play, complete }
+//   data-yls-result   hazır görünümün özeti: { want, …tally(), kinds, play, complete }
 (() => {
   'use strict';
 
-  const { parseDuration, parseViews, parseBareViews, complete, arrange } = globalThis.ylsShared;
+  const { parseDuration, parseViews, parseBareViews, complete, arrange, identify, tally } = globalThis.ylsShared;
   delete globalThis.ylsShared;
 
   const FIRST = 20; // önce ekranı dolduracak kadar satır: YouTube bunları hızlı çizer
@@ -187,6 +187,7 @@
     const entry = scan(items, request, body, wanted.id, key);
     entry.page = { data, items };
     await entry.done;
+    if (want()?.gone) await identify(entry.rows.map((r) => r.info));
     const latest = want(); // tarama sürerken seçim değişmiş olabilir
     if (latest?.id !== wanted.id || Boolean(latest.gone) !== Boolean(body.params)) return text;
     return fill(entry, key, latest);
@@ -199,9 +200,10 @@
     const alive = rows.filter((r) => !r.info.gone);
     root.dataset.ylsResult = JSON.stringify({
       want: wanted,
-      count: alive.length,
-      lost: rows.length - alive.length,
-      seconds: alive.reduce((s, r) => s + (r.info.duration || 0), 0),
+      ...tally(rows),
+      kinds: Object.fromEntries(
+        rows.filter((r) => r.info.gone && r.info.secret !== null).map((r) => [r.info.id, r.info.secret])
+      ),
       play: [...new Set(alive.map((r) => r.info.id))].slice(0, PLAY_MAX),
       complete: entry.complete,
     });

@@ -1,7 +1,8 @@
 (async () => {
   'use strict';
 
-  const { parseDuration, parseViews, parseBareViews, complete, arrange } = globalThis.ylsShared;
+  const { parseDuration, parseViews, parseBareViews, complete, arrange, identify, learn, tally } =
+    globalThis.ylsShared;
 
   const ITEM = 'yt-lockup-view-model, ytd-playlist-video-renderer';
   const MORE = 'yt-continuation-item-view-model, ytd-continuation-item-renderer';
@@ -22,10 +23,13 @@
   ];
 
   const GONE_MODES = [
-    ['', 'Silinenler: gizli'],
-    ['show', 'Silinenler: göster'],
-    ['only', 'Yalnızca silinenler'],
+    ['', 'Silinen/gizli: kapalı'],
+    ['show', 'Silinen/gizli: göster'],
+    ['deleted', 'Yalnızca silinenler'],
+    ['private', 'Yalnızca gizliler'],
   ];
+
+  const GONE_NAMES = { true: 'Gizli video', false: 'Silinmiş video', null: 'Silinmiş veya gizli video' };
 
   // YouTube'un kendi sıralama menüsündeki yazılar (bkz. updateNativeMenu)
   const NATIVE = [
@@ -65,7 +69,7 @@
   }
 
   let mode = savedMode();
-  let gone = ''; // silinen/gizli videolar: '' gizli, 'show' göster, 'only' yalnızca onlar
+  let gone = ''; // silinen ve gizli videolar (değerleri: GONE_MODES)
   let goneLoaded = false; // YouTube'dan silinenleri de içeren liste istendi ve geldi
   let served = null; // satırları page.js sıraladıysa özeti
   let slowOnly = false; // page.js bu listede iş görmedi; satırları YouTube'a yükletip burada sırala
@@ -106,7 +110,7 @@
     if (known) return known;
     const href = item.querySelector('a[href*="/watch"], a[href*="/shorts/"]')?.getAttribute('href') || '';
 
-    const info = { href, duration: null, views: null, title: '', channel: '' };
+    const info = { href, id: videoId(href), duration: null, views: null, title: '', channel: '' };
     for (const el of item.querySelectorAll('badge-shape, ytd-thumbnail-overlay-time-status-renderer')) {
       info.duration = parseDuration(el.textContent);
       if (info.duration !== null) break;
@@ -160,7 +164,8 @@
 
   // ---- Sıralama ----
 
-  const isActive = () => mode !== '' || gone === 'only' || query !== '';
+  const onlyGone = () => gone === 'deleted' || gone === 'private';
+  const isActive = () => mode !== '' || onlyGone() || query !== '';
 
   const wantedRows = () => arrange(readAll(), { mode, gone: goneLoaded ? gone : 'show', query });
 
@@ -191,11 +196,15 @@
   function updateGone() {
     if (!list) return;
     list.classList.toggle('yls-gone-hide', goneLoaded && !gone && !served);
-    for (const { cell, info } of readAll()) {
+    const rows = readAll();
+    // Sebep sonradan öğrenilirse yazılar düzelsin
+    if (gone) identify(rows.map((r) => r.info)).then((found) => found && schedule());
+    for (const { cell, info } of rows) {
       cell.classList.toggle('yls-gone', info.gone);
-      const id = info.gone ? videoId(info.href) : null;
+      const id = info.gone ? info.id : null;
+      const kind = String(info.secret);
       const label = cell.querySelector('.yls-label');
-      if (label && label.dataset.id === id) continue;
+      if (label && label.dataset.id === id && label.dataset.kind === kind) continue;
       label?.remove();
       if (!id) continue;
       const box = cell.querySelector('.ytLockupMetadataViewModelTextContainer, #meta');
@@ -203,13 +212,14 @@
       const el = document.createElement('div');
       el.className = 'yls-label';
       el.dataset.id = id;
+      el.dataset.kind = kind;
       const link = document.createElement('a');
       link.href = `https://web.archive.org/web/2/https://www.youtube.com/watch?v=${id}`;
       link.target = '_blank';
       link.rel = 'noreferrer';
       link.textContent = 'Arşivde ara';
       link.title = 'Videonun eski adını archive.org üzerinde arar';
-      el.append(info.title || 'Silinmiş veya gizli video', ' · ', link);
+      el.append(info.title || GONE_NAMES[kind], ' · ', link);
       box.prepend(el);
     }
   }
@@ -217,7 +227,7 @@
   // Şu anki seçimin page.js'e anlatımı; sıralanacak bir şey yoksa null.
   const wish = () => (isActive() ? JSON.stringify({ id: listId(), mode, gone, query }) : null);
 
-  // Listeyi YouTube'dan yeniden ister. Sıralama, arama veya "yalnızca silinenler" seçiliyse
+  // Listeyi YouTube'dan yeniden ister. Sıralama, arama veya "yalnızca…" seçiliyse
   // yanıtı page.js hazırlar; gone doluysa istek "Kullanılamayan videoları göster" komutudur.
   async function requestList() {
     const id = listId();
@@ -225,7 +235,8 @@
     const want = wish();
     if (want) dataset.ylsWant = want;
     else delete dataset.ylsWant;
-    const waiting = () => (gone ? 'Silinen videolar aranıyor…' : mode ? 'Sıralanıyor…' : 'Liste hazırlanıyor…');
+    const lostName = { show: 'Silinen ve gizli', deleted: 'Silinen', private: 'Gizli' };
+    const waiting = () => (gone ? `${lostName[gone]} videolar aranıyor…` : mode ? 'Sıralanıyor…' : 'Liste hazırlanıyor…');
     if (request?.id === id) {
       request.again = true; // YouTube açılmakta olan sayfa için ikinci isteği yok sayar; gelince bak
       setStatus(waiting());
@@ -276,7 +287,7 @@
     list?.classList.remove('yls-wait');
     if (gone && !goneLoaded) {
       gone = '';
-      notice = 'YouTube silinen videoları getirmedi, tekrar dene';
+      notice = 'YouTube silinen ve gizli videoları getirmedi, tekrar dene';
       syncBar();
     }
     slowOnly = true;
@@ -355,6 +366,8 @@
       const info = cache.get(cell);
       if (info && (info.duration === null || !info.title)) cache.delete(cell);
     }
+    if (gone) await identify(readAll().map((r) => r.info));
+    if (id !== run || !list?.isConnected) return;
     list.classList.remove('yls-loading');
     applySort();
     updateGone();
@@ -362,21 +375,22 @@
   }
 
   function showSummary(complete) {
-    let { count, lost, seconds } = served ?? {};
-    if (!served) {
-      const rows = isActive() ? wantedRows() : readAll();
-      lost = rows.filter((r) => r.info.gone).length;
-      count = rows.length - lost;
-      seconds = rows.reduce((s, r) => s + (r.info.duration || 0), 0);
-    }
+    const { count, seconds, lost, deleted, secret } =
+      served ?? tally(isActive() ? wantedRows() : readAll());
     const parts = [];
     if (query && !count && !lost) parts.push('Eşleşen video yok');
-    else if (gone !== 'only') {
+    else if (!onlyGone()) {
       const minutes = Math.round(seconds / 60);
       const total = minutes >= 60 ? `${Math.floor(minutes / 60)} sa ${minutes % 60} dk` : `${minutes} dk`;
       parts.push(`${count} video`, `toplam ${total}`);
     }
-    if (gone && !query) parts.push(lost ? `${lost} silinmiş veya gizli` : 'silinmiş video yok');
+    if (gone && !query) {
+      const unknown = lost - deleted - secret;
+      if (deleted) parts.push(`${deleted} silinmiş`);
+      if (secret) parts.push(`${secret} gizli`);
+      if (unknown) parts.push(`${unknown} silinmiş veya gizli`);
+      if (!lost) parts.push({ show: 'silinen veya gizli video yok', deleted: 'Silinen video yok', private: 'Gizli video yok' }[gone]);
+    }
     if (!complete) parts.push('Listenin devamı yüklenemedi, yalnızca bu videolar sıralandı');
     if (notice) parts.push(notice);
     notice = '';
@@ -440,7 +454,7 @@
     });
     const goneSelect = document.createElement('select');
     goneSelect.id = 'yls-gone';
-    goneSelect.setAttribute('aria-label', 'Silinen videolar');
+    goneSelect.setAttribute('aria-label', 'Silinen ve gizli videolar');
     for (const [value, label] of GONE_MODES) goneSelect.add(new Option(label, value));
     goneSelect.value = gone;
     goneSelect.addEventListener('change', () => {
@@ -579,6 +593,7 @@
     const ready = served || (matches && !want && !result);
     const again = asked && !ready && (request.again || !ours); // seçim değişti ya da istek yutuldu
     slowOnly = ours && !ready && !again;
+    if (served) learn(served.kinds);
     if (!asked && !same) {
       delete dataset.ylsWant; // bizim listemizdeyken kalır: aşağı inince gelecek satırlar için gerekli
       mode = savedMode();
@@ -658,7 +673,7 @@
         after.views ??= before.gone ? null : before.views;
         after.gone = after.gone && before.gone;
       }
-      if (['href', 'duration', 'views', 'title', 'channel', 'gone'].some((k) => after[k] !== before[k])) {
+      if (['href', 'duration', 'views', 'title', 'channel', 'gone', 'secret'].some((k) => after[k] !== before[k])) {
         needed = true;
       }
     }
