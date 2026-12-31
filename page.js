@@ -1,29 +1,40 @@
-// Sayfanın kendi ortamında çalışır. "Yalnızca silinenler" seçilince listenin devamını YouTube'a
-// çizdirmeden arka arkaya ister ve ona yalnızca silinen videoları verir; böylece binlerce
-// videoluk listelerde silinenler çok daha hızlı bulunur. Ayrıca liste sıralanırken bağlantı
-// koparsa isteği yineler, çünkü YouTube yinelemiyor. Bunların dışında hiçbir şeye dokunmaz.
-// content.js ile <html> üzerindeki data-yls-only (liste kimliği) ve data-yls-scanned ile konuşur.
+// Sayfanın kendi ortamında çalışır. Uzun listelerde binlerce satırı YouTube'a çizdirmek dakikalar
+// alıyor; bunun yerine listenin devamını burada arka arkaya ister, sıralar ve YouTube'a yalnızca
+// ilk satırları verir. Aşağı inildikçe gerisi bellekten gelir. content.js bir şey istemedikçe
+// YouTube'a karışmaz.
+//
+// content.js ile <html> üzerinden konuşur:
+//   data-yls-want     istenen görünüm: { id, mode, gone, query }
+//   data-yls-stay     sürüyorsa liste kendi üstüne yenileniyor
+//   data-yls-scanned  şimdiye kadar taranan video sayısı
+//   data-yls-result   hazır görünümün özeti: { want, count, lost, seconds, play, complete }
 (() => {
   'use strict';
 
+  const { parseDuration, parseViews, parseBareViews, complete, arrange } = globalThis.ylsShared;
+  delete globalThis.ylsShared;
+
+  const FIRST = 20; // önce ekranı dolduracak kadar satır: YouTube bunları hızlı çizer
+  const STEP = 50; // aşağı inildikçe her seferinde verilen satır
+  const PLAY_MAX = 50;
+  const KEEP_MS = 10 * 60 * 1000;
+  const KEEP_LISTS = 2;
+  const TOKEN = 'yls-';
+
   const root = document.documentElement;
-  const original = window.fetch;
+  let original = null; // YouTube'un kullandığı fetch
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  // ---- YouTube'un verisini okuma ----
 
   const textOf = (t) =>
     (typeof t === 'string' ? t : t?.simpleText ?? t?.content ?? t?.runs?.map((r) => r.text).join('') ?? '').trim();
 
   const isVideo = (item) => Boolean(item?.playlistVideoRenderer || item?.lockupViewModel);
 
-  // content.js içindeki "gone" ölçütüyle aynı: süresi yok, adı da yok ya da "[Silinmiş video]" gibi.
-  function isGone(item) {
-    const old = item.playlistVideoRenderer;
-    const hasLength = old
-      ? Boolean(old.lengthText || old.lengthSeconds)
-      : /"text":"(\d+:)?\d{1,2}:\d{2}"/.test(JSON.stringify(item.lockupViewModel.contentImage ?? ''));
-    if (hasLength) return false;
-    const title = textOf(old ? old.title : item.lockupViewModel.metadata?.lockupMetadataViewModel?.title);
-    return !title || /^\[.*(video|vidéo).*\]$/i.test(title);
-  }
+  const TOKEN_PATTERN = /("continuationCommand":\{[^{}]*?"token":")([^"]+)(")/;
+  const tokenOf = (item) => JSON.stringify(item ?? '').match(TOKEN_PATTERN)?.[2] ?? null;
+  const isMore = (item) => Boolean(item && !isVideo(item) && tokenOf(item));
 
   // Yanıtın içinde bu listenin videolarını taşıyan diziyi bulur.
   function findItems(node, id) {
@@ -39,88 +50,230 @@
     return null;
   }
 
-  const isMore = (item) => Boolean(item && !isVideo(item) && tokenOf(item));
-  const tokenOf = (item) =>
-    JSON.stringify(item ?? '').match(/"continuationCommand":\{[^{}]*?"token":"([^"]+)"/)?.[1] ?? null;
+  function readOld(video) {
+    const about = textOf(video.videoInfo);
+    return {
+      id: video.videoId,
+      duration: Number(video.lengthSeconds) || parseDuration(textOf(video.lengthText)),
+      views: about.split('•').map(parseViews).find((v) => v !== null) ?? parseBareViews(about),
+      title: textOf(video.title),
+      channel: textOf(video.shortBylineText),
+    };
+  }
+
+  function readNew(video) {
+    const badge = JSON.stringify(video.contentImage ?? '').match(/"text":"((?:\d+:)?\d{1,2}:\d{2})"/)?.[1];
+    const about = video.metadata?.lockupMetadataViewModel;
+    const parts = (about?.metadata?.contentMetadataViewModel?.metadataRows ?? []).flatMap((r) => r.metadataParts ?? []);
+    let views = null;
+    for (const part of parts) {
+      views = parseViews(part.accessibilityLabel ?? '') ?? parseViews(textOf(part.text));
+      if (views !== null) break;
+    }
+    const owner = parts.find((p) => JSON.stringify(p.text?.commandRuns ?? '').includes('"browseId":"UC'));
+    return {
+      id: video.contentId,
+      duration: badge ? parseDuration(badge) : null,
+      views: views ?? parseBareViews(parts.map((p) => textOf(p.text)).join(' • ')),
+      title: textOf(about?.title),
+      channel: textOf(owner?.text),
+    };
+  }
+
+  const toRow = (item) => ({
+    item,
+    info: complete(item.playlistVideoRenderer ? readOld(item.playlistVideoRenderer) : readNew(item.lockupViewModel)),
+  });
 
   async function readBody(request) {
-    const body = request.clone().body;
+    const { body } = request.clone();
     const gzip = request.headers.get('content-encoding') === 'gzip';
     return new Response(gzip ? body.pipeThrough(new DecompressionStream('gzip')) : body).json();
   }
 
-  async function collect(text, request, id) {
-    const { browseId, params, ...body } = await readBody(request);
-    if (browseId !== `VL${id}` || !params) return text; // yalnızca silinenleri isteyen ilk istek
-    const data = JSON.parse(text);
-    const items = findItems(data, id);
-    if (!items) return text;
-    const active = () => root.dataset.ylsOnly === id && !request.signal.aborted;
+  // ---- Listeyi tarama ----
 
-    const videos = items.filter(isVideo);
-    let scanned = videos.length;
-    let more = items.find(isMore);
-    // İlk satır her zaman kalır: content.js listeyi onun yardımıyla bulur ve onu gizler.
-    const kept = videos.filter((item, i) => isGone(item) || i === 0);
-    root.dataset.ylsScanned = String(scanned);
-
+  const want = () => {
     try {
-      const headers = new Headers(request.headers);
-      headers.delete('content-encoding');
-      while (more && active()) {
-        const response = await original(request.url, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ ...body, continuation: tokenOf(more) }),
-          credentials: 'include',
-          signal: request.signal,
-        });
-        if (!response.ok) break;
-        const next = findItems(await response.json(), id);
-        if (!next) break;
-        const found = next.filter(isVideo);
-        kept.push(...found.filter(isGone));
-        scanned += found.length;
-        more = next.find(isMore);
-        root.dataset.ylsScanned = String(scanned);
-      }
+      return JSON.parse(root.dataset.ylsWant);
     } catch {
-      // Yarıda kalırsa "devamı" satırı listede durur ve YouTube kaldığı yerden sürdürür.
+      return null;
     }
-    items.splice(0, items.length, ...kept, ...(more ? [more] : []));
+  };
+
+  const scans = new Map(); // "liste|params" → tarama; sıralama değişince liste yeniden istenmez
+  let view = null; // ekrandaki görünüm: taramasının anahtarı ve YouTube'a henüz verilmemiş satırları
+
+  const keyOf = (body) => `${body.browseId}|${body.params ?? ''}`;
+
+  const signature = (items) =>
+    items.filter(isVideo).map((i) => i.playlistVideoRenderer?.setVideoId ?? i.lockupViewModel?.contentId).join();
+
+  // Bağlantı kopunca YouTube yinelemiyor; biz yineleyelim.
+  async function insist(send, signal) {
+    for (let left = 3; ; left--) {
+      try {
+        const response = await send();
+        if (response.status < 500 || !left) return response;
+      } catch (error) {
+        if (!left || signal?.aborted) throw error;
+      }
+      await sleep(2000);
+    }
+  }
+
+  function scan(items, request, body, id, key) {
+    const mark = signature(items);
+    const known = scans.get(key);
+    if (known && known.mark === mark && Date.now() - known.at < KEEP_MS) {
+      root.dataset.ylsScanned = String(known.rows.length);
+      return known;
+    }
+    const entry = { mark, at: Date.now(), rows: items.filter(isVideo).map(toRow), complete: false };
+    scans.delete(key);
+    scans.set(key, entry);
+    while (scans.size > KEEP_LISTS) scans.delete(scans.keys().next().value);
+    const { browseId, params, ...rest } = body;
+    const headers = new Headers(request.headers);
+    headers.delete('content-encoding');
+
+    entry.done = (async () => {
+      let more = items.find(isMore);
+      root.dataset.ylsScanned = String(entry.rows.length);
+      while (more) {
+        if (want()?.id !== id) throw new Error('vazgeçildi');
+        const send = () =>
+          original(request.url, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ ...rest, continuation: tokenOf(more) }),
+            credentials: 'include',
+          });
+        const response = await insist(send);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data = await response.json();
+        const next = findItems(data, id);
+        if (!next) throw new Error('beklenmedik yanıt');
+        entry.rows.push(...next.filter(isVideo).map(toRow));
+        more = next.find(isMore);
+        // Satırları bellekten verirken kullanılacak yanıt kalıbı
+        entry.template ??= { data, items: next, more: structuredClone(more ?? items.find(isMore)) };
+        root.dataset.ylsScanned = String(entry.rows.length);
+      }
+      entry.complete = true;
+    })().catch(() => {
+      if (scans.get(key) === entry) scans.delete(key); // eldekini göster ama saklama
+    });
+    return entry;
+  }
+
+  // ---- YouTube'a verme ----
+
+  const moreItem = (template, token) =>
+    JSON.parse(JSON.stringify(template.more).replace(TOKEN_PATTERN, (_, a, __, c) => a + token + c));
+
+  // Sıradaki satırlar; arkası varsa sonuna "devamı" satırı eklenir.
+  function nextItems(count) {
+    const items = view.rows.splice(0, view.template ? count : view.rows.length).map((r) => r.item);
+    if (view.rows.length) items.push(moreItem(view.template, (view.token = `${TOKEN}${Date.now()}-${view.rows.length}`)));
+    return items;
+  }
+
+  async function arrangeFirst(text, request, body, wanted) {
+    const data = JSON.parse(text);
+    const items = findItems(data, wanted.id);
+    if (!items) return text;
+    const key = keyOf(body);
+    const entry = scan(items, request, body, wanted.id, key);
+    entry.page = { data, items };
+    await entry.done;
+    const latest = want(); // tarama sürerken seçim değişmiş olabilir
+    if (latest?.id !== wanted.id || Boolean(latest.gone) !== Boolean(body.params)) return text;
+    return fill(entry, key, latest);
+  }
+
+  // Taranmış listeyi istenen görünüme göre dizer ve YouTube'un beklediği yanıtı üretir.
+  function fill(entry, key, wanted) {
+    const { data, items } = entry.page;
+    const rows = arrange(entry.rows, wanted);
+    const alive = rows.filter((r) => !r.info.gone);
+    root.dataset.ylsResult = JSON.stringify({
+      want: wanted,
+      count: alive.length,
+      lost: rows.length - alive.length,
+      seconds: alive.reduce((s, r) => s + (r.info.duration || 0), 0),
+      play: [...new Set(alive.map((r) => r.info.id))].slice(0, PLAY_MAX),
+      complete: entry.complete,
+    });
+    view = { key, rows: [...rows], template: entry.template };
+    // Hiç satır yoksa biri kalır: content.js listeyi onun yardımıyla bulur ve onu gizler.
+    items.splice(0, items.length, ...(rows.length ? nextItems(FIRST) : [entry.rows[0].item]));
     return JSON.stringify(data);
   }
 
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const reply = (text) => new Response(text, { headers: { 'content-type': 'application/json; charset=UTF-8' } });
 
-  async function retry(request) {
-    for (let left = 3; ; left--) {
-      try {
-        return await original(request.clone());
-      } catch (error) {
-        if (!left || request.signal.aborted) throw error;
-        await sleep(2000);
-      }
-    }
+  function serveNext() {
+    const { data, items } = view.template;
+    items.splice(0, items.length, ...nextItems(STEP));
+    return reply(JSON.stringify(data));
   }
 
-  window.fetch = async function (...args) {
+  // Liste ekrandayken yalnızca sırası değişiyorsa YouTube'a hiç sorma.
+  function serveAgain(body, wanted) {
+    const key = keyOf(body);
+    const entry = view?.key === key ? scans.get(key) : null;
+    if (Boolean(wanted.gone) !== Boolean(body.params)) return null;
+    if (body.browseId !== `VL${wanted.id}` || !entry?.complete || Date.now() - entry.at > KEEP_MS) return null;
+    return reply(fill(entry, key, wanted));
+  }
+
+  // Sıralama değişince liste kendi üstüne açılır; bu, "Geri" tuşu için yeni bir adım sayılmasın.
+  const listOf = (url) => (url.pathname === '/playlist' ? url.searchParams.get('list') : null);
+  window.navigation?.addEventListener('navigate', (e) => {
+    const next = root.dataset.ylsStay && e.navigationType === 'push' ? listOf(new URL(e.destination.url)) : null;
+    if (next && next === listOf(new URL(location.href)) && e.cancelable) e.preventDefault();
+  });
+
+  async function ourFetch(...args) {
     const request = args[0];
-    if (!(request instanceof Request) || !request.url.includes('/youtubei/v1/browse')) {
-      return original.apply(this, args);
+    const url = request instanceof Request ? request.url : '';
+    if (url.includes('/youtubei/v1/browse/edit_playlist')) scans.clear(); // liste değişiyor
+    const wanted = url.includes('/youtubei/v1/browse?') || url.endsWith('/youtubei/v1/browse') ? want() : null;
+    if (!wanted) {
+      if (url.includes('/youtubei/v1/browse')) view = null;
+      return url.includes('/youtubei/v1/browse') && document.querySelector('.yls-loading')
+        ? insist(() => original(request.clone()), request.signal)
+        : original.apply(window, args);
     }
-    const id = root.dataset.ylsOnly;
-    if (!id) return document.querySelector('.yls-loading') ? retry(request) : original.apply(this, args);
     const copy = request.clone();
-    const response = await original.apply(this, args);
+    const body = await readBody(request).catch(() => ({}));
+    if (view && body.continuation && body.continuation === view.token) return serveNext();
+    const again = serveAgain(body, wanted);
+    if (again) return again;
+    const response = await insist(() => original(request.clone()), request.signal);
+    if (body.browseId !== `VL${wanted.id}`) {
+      if (body.browseId) view = null; // başka sayfaya geçiliyor
+      return response;
+    }
     const read = response.text.bind(response);
     let result = null;
     const text = () =>
-      (result ??= read().then((t) => collect(t, copy, id).catch(() => t))); // beklenmedik yanıt: olduğu gibi ver
+      (result ??= read().then((t) => arrangeFirst(t, copy, body, wanted).catch(() => t))); // beklenmedik yanıt: olduğu gibi ver
     Object.defineProperties(response, {
       text: { value: text },
       json: { value: async () => JSON.parse(await text()) },
     });
     return response;
-  };
+  }
+
+  // YouTube fetch'i tarayıcının özgün hâline döndürebilir; her açılıştan önce yerimizi al.
+  function install() {
+    if (window.fetch === ourFetch || !/\[native code\]/.test(Function.prototype.toString.call(window.fetch))) return;
+    original = window.fetch;
+    window.fetch = ourFetch;
+  }
+  original = window.fetch;
+  window.fetch = ourFetch;
+  window.addEventListener('yt-navigate', install, true);
 })();

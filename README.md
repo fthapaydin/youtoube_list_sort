@@ -59,7 +59,7 @@
 <details>
 <summary><b>Uzun listede neden bekliyorum?</b></summary>
 
-Sıralama için YouTube'un listenin tamamını yüklemesi gerekir ve videolar 100'er 100'er gelir. Sonuçlar bu sırada da sıralı görünür, yükleme bitince kesinleşir. "Yalnızca silinenler" daha hızlıdır, çünkü diğer videolar hiç çizilmez.
+Doğru sıralamak için listenin tamamını bilmek gerekir ve YouTube videoları 100'er 100'er verir. Eklenti bunları arka planda tarar (kabaca 1000 video için 5 saniye), sonra hepsini tek seferde sıralı gösterir. Tarama bitince sıralamayı değiştirmek bir saniyeden kısa sürer.
 </details>
 
 <details>
@@ -77,7 +77,7 @@ YouTube sayıları yuvarlar ("1,2 Mn" gibi), eklenti de bu yuvarlanmış değerl
 <details>
 <summary><b>Verilerim bir yere gidiyor mu?</b></summary>
 
-Hayır. Eklenti yalnızca YouTube'da çalışır ve seçimlerini tarayıcında saklar. Silinen videoları ararken listeyi YouTube'un kendisinden ister, başka hiçbir yere veri göndermez. "Arşivde ara" bağlantısına basarsan video archive.org'da açılır.
+Hayır. Eklenti yalnızca YouTube'da çalışır ve seçimlerini tarayıcında saklar. Sıralarken listeyi YouTube'un kendisinden ister, başka hiçbir yere veri göndermez. "Arşivde ara" bağlantısına basarsan video archive.org'da açılır.
 </details>
 
 <details>

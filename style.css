@@ -121,3 +121,13 @@ html[dark] .yls-label {
 html[dark] .yls-label a {
   color: #3ea6ff;
 }
+
+/* Yeni sıra hazırlanırken eldeki satırlar eski: soluk dursun. */
+.yls-wait {
+  opacity: 0.4;
+}
+
+/* Eşleşen yokken listede kalan tek satır (bkz. page.js). */
+.yls-empty > * {
+  display: none !important;
+}
