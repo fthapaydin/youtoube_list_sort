@@ -189,7 +189,7 @@
     await entry.done;
     if (want()?.gone) await identify(entry.rows.map((r) => r.info));
     const latest = want(); // tarama sürerken seçim değişmiş olabilir
-    if (latest?.id !== wanted.id || Boolean(latest.gone) !== Boolean(body.params)) return text;
+    if (latest?.id !== wanted.id || (latest.gone && !body.params)) return text;
     return fill(entry, key, latest);
   }
 
@@ -222,12 +222,14 @@
   }
 
   // Liste ekrandayken yalnızca sırası değişiyorsa YouTube'a hiç sorma.
-  function serveAgain(body, wanted) {
+  async function serveAgain(body, wanted) {
     const key = keyOf(body);
     const entry = view?.key === key ? scans.get(key) : null;
-    if (Boolean(wanted.gone) !== Boolean(body.params)) return null;
+    if (wanted.gone && !body.params) return null;
     if (body.browseId !== `VL${wanted.id}` || !entry?.complete || Date.now() - entry.at > KEEP_MS) return null;
-    return reply(fill(entry, key, wanted));
+    if (wanted.gone) await identify(entry.rows.map((r) => r.info));
+    const latest = want(); // bu arada seçim değişmiş olabilir
+    return reply(fill(entry, key, latest?.id === wanted.id ? latest : wanted));
   }
 
   // Sıralama değişince liste kendi üstüne açılır; bu, "Geri" tuşu için yeni bir adım sayılmasın.
@@ -251,7 +253,7 @@
     const copy = request.clone();
     const body = await readBody(request).catch(() => ({}));
     if (view && body.continuation && body.continuation === view.token) return serveNext();
-    const again = serveAgain(body, wanted);
+    const again = await serveAgain(body, wanted);
     if (again) return again;
     const response = await insist(() => original(request.clone()), request.signal);
     if (body.browseId !== `VL${wanted.id}`) {

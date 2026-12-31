@@ -70,7 +70,7 @@
 
   let mode = savedMode();
   let gone = ''; // silinen ve gizli videolar (değerleri: GONE_MODES)
-  let goneLoaded = false; // YouTube'dan silinenleri de içeren liste istendi ve geldi
+  let fullLoaded = false; // YouTube'un sakladığı videoları da içeren liste istendi ve geldi
   let served = null; // satırları page.js sıraladıysa özeti
   let slowOnly = false; // page.js bu listede iş görmedi; satırları YouTube'a yükletip burada sırala
   let typing = false; // arama kutusuna yazılıyor: liste yenilenince imleç orada kalsın
@@ -167,7 +167,7 @@
   const onlyGone = () => gone === 'deleted' || gone === 'private';
   const isActive = () => mode !== '' || onlyGone() || query !== '';
 
-  const wantedRows = () => arrange(readAll(), { mode, gone: goneLoaded ? gone : 'show', query });
+  const wantedRows = () => arrange(readAll(), { mode, gone: fullLoaded ? gone : 'show', query });
 
   function applySort() {
     if (!list || served || !(isActive() || trimmed)) return;
@@ -195,7 +195,7 @@
   // Silinen videoları seçime göre gösterir/gizler ve boş satırlarına açıklama ekler.
   function updateGone() {
     if (!list) return;
-    list.classList.toggle('yls-gone-hide', goneLoaded && !gone && !served);
+    list.classList.toggle('yls-gone-hide', fullLoaded && !gone && !served);
     const rows = readAll();
     // Sebep sonradan öğrenilirse yazılar düzelsin
     if (gone) identify(rows.map((r) => r.info)).then((found) => found && schedule());
@@ -228,7 +228,7 @@
   const wish = () => (isActive() ? JSON.stringify({ id: listId(), mode, gone, query }) : null);
 
   // Listeyi YouTube'dan yeniden ister. Sıralama, arama veya "yalnızca…" seçiliyse
-  // yanıtı page.js hazırlar; gone doluysa istek "Kullanılamayan videoları göster" komutudur.
+  // yanıtı page.js hazırlar. İstek "Kullanılamayan videoları göster" komutudur.
   async function requestList() {
     const id = listId();
     const { dataset } = document.documentElement;
@@ -242,7 +242,9 @@
       setStatus(waiting());
       return;
     }
-    const mine = { id, gone: Boolean(gone), started: false, again: false };
+    // YouTube açılabilen bazı videoları da saklıyor; eksik sıralamamak için hepsini iste
+    const full = Boolean(want || gone);
+    const mine = { id, full, started: false, again: false };
     request = mine;
     run++; // süren yükleme bununla yarışmasın
     loading = false;
@@ -267,7 +269,7 @@
                 apiUrl: '/youtubei/v1/browse',
               },
             },
-            browseEndpoint: { browseId: `VL${id}`, ...(gone && { params: 'wgYCCAA%3D' }) },
+            browseEndpoint: { browseId: `VL${id}`, ...(full && { params: 'wgYCCAA%3D' }) },
           },
         },
       })
@@ -285,7 +287,7 @@
     delete dataset.ylsWant;
     delete dataset.ylsStay;
     list?.classList.remove('yls-wait');
-    if (gone && !goneLoaded) {
+    if (gone && !fullLoaded) {
       gone = '';
       notice = 'YouTube silinen ve gizli videoları getirmedi, tekrar dene';
       syncBar();
@@ -297,8 +299,8 @@
 
   // Seçim değişince: satırların hepsi zaten sayfadaysa burada sırala, değilse listeyi iste.
   function update() {
-    const here = !served && !request && (!gone || goneLoaded);
-    if (here && (!isActive() || !hasMore() || slowOnly)) start();
+    const enough = fullLoaded || (!gone && (slowOnly || !isActive()));
+    if (enough && !served && !request && (!isActive() || !hasMore() || slowOnly)) start();
     else requestList();
   }
 
@@ -588,7 +590,7 @@
     openId = id;
     const result = ours && dataset.ylsResult ? JSON.parse(dataset.ylsResult) : null;
     const want = wish();
-    const matches = ours && request.gone === Boolean(gone);
+    const matches = ours && request.full === Boolean(want || gone);
     served = matches && result && JSON.stringify(result.want) === want ? result : null;
     const ready = served || (matches && !want && !result);
     const again = asked && !ready && (request.again || !ours); // seçim değişti ya da istek yutuldu
@@ -601,7 +603,7 @@
       query = '';
     }
     if (!asked && same) gone = '';
-    goneLoaded = ours && gone !== '';
+    fullLoaded = ours && request.full;
     setStatus('');
     request = null;
     clearSort();
