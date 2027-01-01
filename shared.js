@@ -2,6 +2,16 @@
 (() => {
   'use strict';
 
+  // Sayfadan gelen hiçbir kimliğe ve ayara güvenme: biçimi tutmayan kullanılmaz.
+  const isVideoId = (id) => typeof id === 'string' && /^[\w-]{11}$/.test(id);
+  const isListId = (id) => typeof id === 'string' && /^[\w-]{2,64}$/.test(id);
+  const isWant = (w) =>
+    isListId(w?.id) &&
+    typeof w.mode === 'string' &&
+    /^((duration|views|titleKey|channelKey)-(asc|desc))?$/.test(w.mode) &&
+    Object.hasOwn(SHOWN, w.gone) &&
+    typeof w.query === 'string';
+
   const isTurkish = () => document.documentElement.lang.toLowerCase().startsWith('tr');
 
   function parseDuration(text) {
@@ -88,7 +98,7 @@
 
   // Sebebi bilinmeyen kayıp videoları sorar; yeni bir şey öğrenildiyse true döner.
   async function identify(infos) {
-    const open = infos.filter((i) => i.gone && i.secret === null && i.id && kinds.get(i.id) !== null);
+    const open = infos.filter((i) => i.gone && i.secret === null && isVideoId(i.id) && kinds.get(i.id) !== null);
     await Promise.all(
       open.map(({ id }) => {
         if (!kinds.has(id) && !asking.has(id)) asking.set(id, ask(id));
@@ -100,14 +110,18 @@
   }
 
   // page.js'in öğrendiklerini content.js'e taşır.
-  function learn(result) {
-    for (const [id, kind] of Object.entries(result.kinds)) kinds.set(id, kind);
-    result.hiddenIds.forEach(markHidden);
+  function learn({ kinds: found, hiddenIds }) {
+    for (const [id, kind] of Object.entries(found)) if (isVideoId(id)) kinds.set(id, kind === true);
+    hiddenIds.filter(isVideoId).forEach(markHidden);
   }
   const markHidden = (id) => hidden.add(id);
 
+  const TEXT_MAX = 300; // YouTube'da başlık en çok 100 karakter; aşırı uzun metin sayfayı kilitlemesin
+
   // { id, duration, views, title, channel } bilgisine sıralama ve arama için gerekenleri ekler.
   function complete(info) {
+    info.title = info.title.slice(0, TEXT_MAX);
+    info.channel = info.channel.slice(0, TEXT_MAX);
     // Silinen veya gizliye alınan videoların süresi, adı ve kanalı gelmez
     info.gone = info.duration === null && (!info.title || /^\[.*(video|vidéo).*\]$/i.test(info.title));
     if (info.gone) info.views = null;
@@ -163,5 +177,8 @@
     };
   }
 
-  globalThis.ylsShared = { parseDuration, parseViews, parseBareViews, complete, arrange, identify, learn, markHidden, tally };
+  globalThis.ylsShared = {
+    parseDuration, parseViews, parseBareViews, complete, arrange, identify, learn, markHidden, tally,
+    isVideoId, isListId, isWant,
+  };
 })();

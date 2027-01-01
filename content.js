@@ -1,8 +1,10 @@
 (async () => {
   'use strict';
 
-  const { parseDuration, parseViews, parseBareViews, complete, arrange, identify, learn, tally } =
-    globalThis.ylsShared;
+  const {
+    parseDuration, parseViews, parseBareViews, complete, arrange, identify, learn, tally,
+    isVideoId, isListId, isWant,
+  } = globalThis.ylsShared;
 
   const ITEM = 'yt-lockup-view-model, ytd-playlist-video-renderer';
   const MORE = 'yt-continuation-item-view-model, ytd-continuation-item-renderer';
@@ -53,7 +55,11 @@
     }
   });
 
-  const listId = () => new URLSearchParams(location.search).get('list') || '';
+  const listIn = (search) => {
+    const id = new URLSearchParams(search).get('list');
+    return isListId(id) ? id : '';
+  };
+  const listId = () => listIn(location.search);
 
   function savedMode() {
     let value = location.pathname === '/playlist' ? saved.get(listId()) : '';
@@ -138,7 +144,8 @@
 
   function videoId(href) {
     const url = new URL(href || '/', location.origin);
-    return url.searchParams.get('v') || url.pathname.match(/^\/shorts\/([\w-]+)/)?.[1] || null;
+    const id = url.searchParams.get('v') || url.pathname.match(/^\/shorts\/([\w-]+)/)?.[1];
+    return isVideoId(id) ? id : null;
   }
 
   function readAll() {
@@ -232,6 +239,19 @@
   // Şu anki seçimin page.js'e anlatımı; sıralanacak bir şey yoksa null.
   const wish = () => (isActive() ? JSON.stringify({ id: listId(), mode, gone, query }) : null);
 
+  // page.js'in özeti sayfadan geçer, yani başkası da yazmış olabilir: biçimi tutmuyorsa yok say.
+  function readResult(text) {
+    try {
+      const r = JSON.parse(text);
+      const numbers = [r.count, r.seconds, r.lost, r.deleted, r.secret, r.hidden];
+      if (!isWant(r.want) || !numbers.every(Number.isFinite)) return null;
+      if (!Array.isArray(r.hiddenIds) || !Array.isArray(r.play) || typeof r.kinds !== 'object' || !r.kinds) return null;
+      return { ...r, play: r.play.filter(isVideoId).slice(0, PLAY_MAX) };
+    } catch {
+      return null;
+    }
+  }
+
   // Listeyi YouTube'dan yeniden ister. Bir seçim yapılmışsa
   // yanıtı page.js hazırlar. İstek "Kullanılamayan videoları göster" komutudur.
   async function requestList() {
@@ -255,6 +275,7 @@
     loading = false;
     list?.classList.remove('yls-loading');
     list?.classList.add('yls-wait');
+    delete dataset.ylsShort;
     delete dataset.ylsScanned;
     delete dataset.ylsResult;
     dataset.ylsStay = '1';
@@ -493,6 +514,7 @@
     const play = document.createElement('a');
     play.id = 'yls-play';
     play.target = '_blank';
+    play.rel = 'noopener';
     play.title = 'Videoları ekrandaki sırayla yeni sekmede oynatır';
     play.hidden = true;
     const status = document.createElement('span');
@@ -576,6 +598,18 @@
     }, wait);
   }
 
+  // YouTube listeyi istemeden hemen önce: sıralaması kayıtlıysa page.js'e haber ver (bkz. shorten).
+  window.addEventListener(
+    'yt-navigate',
+    (e) => {
+      if (request) return;
+      const link = String(e.detail?.endpoint?.commandMetadata?.webCommandMetadata?.url);
+      const id = link.startsWith('/playlist?') ? listIn(link.slice('/playlist'.length)) : '';
+      if (saved.has(id)) document.documentElement.dataset.ylsShort = id;
+    },
+    true
+  );
+
   document.addEventListener('yt-navigate-start', () => {
     if (request) request.started = true;
   });
@@ -587,12 +621,13 @@
     stalled = false;
     const { dataset } = document.documentElement;
     delete dataset.ylsStay;
+    delete dataset.ylsShort;
     const id = listId();
     const asked = request?.id === id; // istek sürerken başka listeye geçilmiş olabilir
     const ours = asked && request.started; // değilse YouTube'un kendi açılışı bizden önce bitti
     const same = id !== '' && id === openId; // aynı liste yeniden açıldı: seçimler dursun
     openId = id;
-    const result = ours && dataset.ylsResult ? JSON.parse(dataset.ylsResult) : null;
+    const result = ours ? readResult(dataset.ylsResult) : null;
     const want = wish();
     const matches = ours && request.full === Boolean(want);
     served = matches && result && JSON.stringify(result.want) === want ? result : null;

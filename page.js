@@ -5,18 +5,20 @@
 //
 // content.js ile <html> üzerinden konuşur:
 //   data-yls-want     istenen görünüm: { id, mode, gone, query }
+//   data-yls-short    açılan listenin sıralaması kayıtlı: ilk satırların çoğu çizilmesin
 //   data-yls-stay     sürüyorsa liste kendi üstüne yenileniyor
 //   data-yls-scanned  şimdiye kadar taranan video sayısı
 //   data-yls-result   hazır görünümün özeti: { want, …tally(), kinds, hiddenIds, play, complete }
 (() => {
   'use strict';
 
-  const { parseDuration, parseViews, parseBareViews, complete, arrange, identify, markHidden, tally } = globalThis.ylsShared;
+  const { parseDuration, parseViews, parseBareViews, complete, arrange, identify, markHidden, tally, isWant } = globalThis.ylsShared;
   delete globalThis.ylsShared;
 
   const FIRST = 20; // önce ekranı dolduracak kadar satır: YouTube bunları hızlı çizer
   const STEP = 50; // aşağı inildikçe her seferinde verilen satır
   const PLAY_MAX = 50;
+  const AT_ONCE = 4; // taramada aynı anda istenen sayfa
   const KEEP_MS = 10 * 60 * 1000;
   const KEEP_LISTS = 2;
   const TOKEN = 'yls-';
@@ -91,11 +93,76 @@
     return new Response(gzip ? body.pipeThrough(new DecompressionStream('gzip')) : body).json();
   }
 
+  // ---- Devam anahtarı ----
+  // Anahtarın içinde listenin kaçıncı videosundan başlanacağı yazar (protobuf). Bu sayı
+  // değiştirilerek sayfalar sırayla beklenmeden, aynı anda istenebilir.
+
+  const decode = (text) => atob(decodeURIComponent(text).replace(/-/g, '+').replace(/_/g, '/'));
+  const encode = (bytes) => btoa(bytes).replace(/\+/g, '-').replace(/\//g, '_');
+
+  function readFields(bytes) {
+    let at = 0;
+    const number = () => {
+      let value = 0;
+      for (let shift = 0; ; shift += 7) {
+        const c = bytes.charCodeAt(at++);
+        if (!(c >= 0) || shift > 28) throw new Error('beklenmedik anahtar');
+        value += (c & 127) * 2 ** shift;
+        if (c < 128) return value;
+      }
+    };
+    const fields = [];
+    while (at < bytes.length) {
+      const tag = number();
+      if ((tag & 7) === 0) fields.push([tag >>> 3, number()]);
+      else if ((tag & 7) === 2) {
+        const size = number();
+        fields.push([tag >>> 3, bytes.slice(at, (at += size))]);
+      } else throw new Error('beklenmedik anahtar');
+    }
+    return fields;
+  }
+
+  function writeFields(fields) {
+    const number = (n) => (n > 127 ? String.fromCharCode((n & 127) | 128) + number(Math.floor(n / 128)) : String.fromCharCode(n));
+    return fields
+      .map(([id, v]) => (typeof v === 'number' ? number(id * 8) + number(v) : number(id * 8 + 2) + number(v.length) + v))
+      .join('');
+  }
+
+  // { offset, at(n) }: anahtarın başladığı video ve n. videodan başlayanını üreten işlev.
+  // Anahtar tanıdık değilse null; o zaman sayfalar eskisi gibi sırayla istenir.
+  function openToken(token) {
+    try {
+      const outer = readFields(decode(token));
+      const inner = readFields(outer[0][1]);
+      const field = (fields, id) => fields.find((f) => f[0] === id);
+      const params = readFields(decode(field(inner, 3)[1]));
+      const place = readFields(decode(field(params, 15)[1].replace(/^PT:/, '')));
+      const offset = field(place, 1)[1];
+      const size = offset / field(params, 1)[1]; // bir sayfadaki video sayısı
+      const write = (n, spot) => {
+        const put = (fields, id, value) => fields.map((f) => (f[0] === id ? [id, value] : f));
+        const text = `PT:${encode(writeFields(put(spot, 1, n))).replace(/=+$/, '')}`;
+        const page = put(put(params, 1, Math.floor(n / size)), 15, text);
+        const body = writeFields(put(inner, 3, encodeURIComponent(encode(writeFields(page)))));
+        return encodeURIComponent(encode(writeFields([[outer[0][0], body], ...outer.slice(1)])));
+      };
+      if (!(offset > 0) || write(offset, place) !== token) return null;
+      // 4: önceki sayfanın son videosu; atlanan sayfalarda bilinmez, YouTube onsuz da kabul ediyor
+      const spot = place.filter((f) => f[0] !== 4);
+      return { offset, at: (n) => write(n, spot) };
+    } catch {
+      return null;
+    }
+  }
+
   // ---- Listeyi tarama ----
 
   const want = () => {
     try {
-      return JSON.parse(root.dataset.ylsWant);
+      const wanted = JSON.parse(root.dataset.ylsWant);
+      return isWant(wanted) ? wanted : null;
     } catch {
       return null;
     }
@@ -159,22 +226,46 @@
     return response.json();
   }
 
-  // Listenin devamını sonuna kadar ister; her parçayı onPage'e verir.
-  async function follow(items, request, { browseId, params, ...rest }, id, onPage) {
+  // Listenin devamını sonuna kadar ister; parçaları sırasıyla onPage'e verir. Sonraki sayfalar
+  // beklenmeden istenir; gelen sayfa yerini tutmuyorsa atılır ve kalanı sırayla istenir.
+  async function follow(items, request, body, id, onPage) {
+    const rest = { ...body };
+    delete rest.browseId;
+    delete rest.params;
+    const load = (continuation) => post(request, { ...rest, continuation });
     let more = items.find(isMore);
-    while (more) {
+    let token = more && openToken(tokenOf(more));
+    const ahead = [];
+    for (let page = 1; more; page++) {
       if (want()?.id !== id) throw new Error('vazgeçildi');
-      const data = await post(request, { ...rest, continuation: tokenOf(more) });
-      const next = findItems(data, id);
-      if (!next) throw new Error('beklenmedik yanıt');
+      while (token && ahead.length < AT_ONCE) {
+        const number = page + ahead.length;
+        const coming = load(number === 1 ? tokenOf(more) : token.at(token.offset * number));
+        ahead.push(coming.catch(() => null)); // listenin sonundan ötesi de istenmiş olabilir
+      }
+      let data = await ahead.shift();
+      let next = findItems(data, id);
+      const after = next?.find(isMore);
+      // Her sayfanın sonunda bir sonrakinin başlangıcı yazar
+      if (!next || (after && token && openOffset(after) !== token.offset * (page + 1))) {
+        token = null;
+        ahead.length = 0;
+        data = await load(tokenOf(more));
+        next = findItems(data, id);
+        if (!next) throw new Error('beklenmedik yanıt');
+      }
       more = next.find(isMore);
       onPage(next, data, more);
     }
   }
 
+  const openOffset = (more) => openToken(tokenOf(more))?.offset;
+
   // YouTube bazı videoları (ör. bu ülkede kapalı olanları) listede saklar ve satırda bunu söylemez.
   // Olağan listeyi de tarayıp orada bulunmayanları işaretle.
-  function findHidden(entry, request, { params, ...plain }, id) {
+  function findHidden(entry, request, body, id) {
+    const plain = { ...body };
+    delete plain.params;
     entry.hidden ??= (async () => {
       const seen = new Set();
       const note = (items) => {
@@ -198,13 +289,13 @@
 
   // ---- YouTube'a verme ----
 
-  const moreItem = (template, token) =>
-    JSON.parse(JSON.stringify(template.more).replace(TOKEN_PATTERN, (_, a, __, c) => a + token + c));
+  const moreItem = (more, token) =>
+    JSON.parse(JSON.stringify(more).replace(TOKEN_PATTERN, (_, a, __, c) => a + token + c));
 
   // Sıradaki satırlar; arkası varsa sonuna "devamı" satırı eklenir.
   function nextItems(count) {
     const items = view.rows.splice(0, view.template ? count : view.rows.length).map((r) => r.item);
-    if (view.rows.length) items.push(moreItem(view.template, (view.token = `${TOKEN}${Date.now()}-${view.rows.length}`)));
+    if (view.rows.length) items.push(moreItem(view.template.more, (view.token = `${TOKEN}${Date.now()}-${view.rows.length}`)));
     return items;
   }
 
@@ -252,6 +343,39 @@
     return reply(JSON.stringify(data));
   }
 
+  // Sıralaması kayıtlı listede ilk 100 satır birazdan değişecek; YouTube'a yalnızca ekranı dolduracak
+  // kadarını çizdir. Kalanı kaybolmaz: "devamı" satırı oradan başlatılır.
+  function shorten(data) {
+    const id = root.dataset.ylsShort;
+    const items = id && findItems(data, id);
+    const more = items?.find(isMore);
+    const token = more && openToken(tokenOf(more));
+    const videos = items?.findIndex((i) => !isVideo(i));
+    if (!token || videos !== token.offset || videos <= FIRST) return data;
+    items.splice(FIRST, items.length, moreItem(more, token.at(FIRST)));
+    return data;
+  }
+
+  // Sayfa ilk açılırken liste HTML'in içinde, bu değişkenle gelir.
+  function shortenFirst() {
+    const settle = (value) =>
+      Object.defineProperty(window, 'ytInitialData', { value, writable: true, enumerable: true, configurable: true });
+    Object.defineProperty(window, 'ytInitialData', {
+      configurable: true,
+      enumerable: true,
+      get: () => undefined,
+      set(value) {
+        settle(value);
+        try {
+          shorten(value);
+        } catch {
+          // beklenmedik veri: olduğu gibi kalsın
+        }
+      },
+    });
+  }
+  if (location.pathname === '/playlist' && !('ytInitialData' in window)) shortenFirst();
+
   // Liste ekrandayken yalnızca sırası değişiyorsa YouTube'a hiç sorma.
   async function serveAgain(request, body, wanted) {
     const key = keyOf(body);
@@ -272,29 +396,40 @@
 
   async function ourFetch(...args) {
     const request = args[0];
-    const url = request instanceof Request ? request.url : '';
-    if (url.includes('/youtubei/v1/browse/edit_playlist')) scans.clear(); // liste değişiyor
-    const wanted = url.includes('/youtubei/v1/browse?') || url.endsWith('/youtubei/v1/browse') ? want() : null;
-    if (!wanted) {
-      if (url.includes('/youtubei/v1/browse')) view = null;
-      return url.includes('/youtubei/v1/browse') && document.querySelector('.yls-loading')
+    const url = request instanceof Request ? new URL(request.url) : null;
+    const path = url?.origin === location.origin ? url.pathname : ''; // başka adreslere karışma
+    if (path === '/youtubei/v1/browse/edit_playlist') scans.clear(); // liste değişiyor
+    const browse = path === '/youtubei/v1/browse';
+    const wanted = browse ? want() : null;
+    const short = browse && root.dataset.ylsShort;
+    if (!wanted && !short) {
+      if (browse) view = null;
+      return browse && document.querySelector('.yls-loading')
         ? insist(() => original(request.clone()), request.signal)
         : original.apply(window, args);
     }
     const copy = request.clone();
     const body = await readBody(request).catch(() => ({}));
     if (view && body.continuation && body.continuation === view.token) return serveNext();
-    const again = await serveAgain(copy, body, wanted);
+    const again = wanted && (await serveAgain(copy, body, wanted).catch(() => null));
     if (again) return again;
     const response = await insist(() => original(request.clone()), request.signal);
-    if (body.browseId !== `VL${wanted.id}`) {
+    const ours = wanted && body.browseId === `VL${wanted.id}`;
+    if (!ours) {
       if (body.browseId) view = null; // başka sayfaya geçiliyor
-      return response;
+      if (!short || body.browseId !== `VL${short}`) return response;
     }
+    const change = (t) => (ours ? arrangeFirst(t, copy, body, wanted) : JSON.stringify(shorten(JSON.parse(t))));
     const read = response.text.bind(response);
     let result = null;
     const text = () =>
-      (result ??= read().then((t) => arrangeFirst(t, copy, body, wanted).catch(() => t))); // beklenmedik yanıt: olduğu gibi ver
+      (result ??= read().then(async (t) => {
+        try {
+          return await change(t);
+        } catch {
+          return t;
+        }
+      })); // beklenmedik yanıt: olduğu gibi ver
     Object.defineProperties(response, {
       text: { value: text },
       json: { value: async () => JSON.parse(await text()) },
