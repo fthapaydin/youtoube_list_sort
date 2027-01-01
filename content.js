@@ -29,7 +29,12 @@
     ['private', 'Yalnızca gizliler'],
   ];
 
-  const GONE_NAMES = { true: 'Gizli video', false: 'Silinmiş video', null: 'Silinmiş veya gizli video' };
+  const GONE_NAMES = {
+    true: 'Gizli video',
+    false: 'Silinmiş video',
+    null: 'Silinmiş veya gizli video',
+    hidden: 'YouTube bu videoyu saklıyor',
+  };
 
   // YouTube'un kendi sıralama menüsündeki yazılar (bkz. updateNativeMenu)
   const NATIVE = [
@@ -165,7 +170,7 @@
   // ---- Sıralama ----
 
   const onlyGone = () => gone === 'deleted' || gone === 'private';
-  const isActive = () => mode !== '' || onlyGone() || query !== '';
+  const isActive = () => mode !== '' || gone !== '' || query !== '';
 
   const wantedRows = () => arrange(readAll(), { mode, gone: fullLoaded ? gone : 'show', query });
 
@@ -201,8 +206,8 @@
     if (gone) identify(rows.map((r) => r.info)).then((found) => found && schedule());
     for (const { cell, info } of rows) {
       cell.classList.toggle('yls-gone', info.gone);
-      const id = info.gone ? info.id : null;
-      const kind = String(info.secret);
+      const id = info.gone || info.hidden ? info.id : null;
+      const kind = info.hidden ? 'hidden' : String(info.secret);
       const label = cell.querySelector('.yls-label');
       if (label && label.dataset.id === id && label.dataset.kind === kind) continue;
       label?.remove();
@@ -219,7 +224,7 @@
       link.rel = 'noreferrer';
       link.textContent = 'Arşivde ara';
       link.title = 'Videonun eski adını archive.org üzerinde arar';
-      el.append(info.title || GONE_NAMES[kind], ' · ', link);
+      el.append((info.gone && info.title) || GONE_NAMES[kind], ' · ', link);
       box.prepend(el);
     }
   }
@@ -227,7 +232,7 @@
   // Şu anki seçimin page.js'e anlatımı; sıralanacak bir şey yoksa null.
   const wish = () => (isActive() ? JSON.stringify({ id: listId(), mode, gone, query }) : null);
 
-  // Listeyi YouTube'dan yeniden ister. Sıralama, arama veya "yalnızca…" seçiliyse
+  // Listeyi YouTube'dan yeniden ister. Bir seçim yapılmışsa
   // yanıtı page.js hazırlar. İstek "Kullanılamayan videoları göster" komutudur.
   async function requestList() {
     const id = listId();
@@ -243,7 +248,7 @@
       return;
     }
     // YouTube açılabilen bazı videoları da saklıyor; eksik sıralamamak için hepsini iste
-    const full = Boolean(want || gone);
+    const full = Boolean(want);
     const mine = { id, full, started: false, again: false };
     request = mine;
     run++; // süren yükleme bununla yarışmasın
@@ -299,7 +304,7 @@
 
   // Seçim değişince: satırların hepsi zaten sayfadaysa burada sırala, değilse listeyi iste.
   function update() {
-    const enough = fullLoaded || (!gone && (slowOnly || !isActive()));
+    const enough = slowOnly ? fullLoaded || !gone : !isActive() || (fullLoaded && !gone);
     if (enough && !served && !request && (!isActive() || !hasMore() || slowOnly)) start();
     else requestList();
   }
@@ -351,7 +356,6 @@
     if (!loading) {
       applySort();
       setStatus('');
-      if (gone && !hasMore()) showSummary(true);
       return;
     }
     stalled = false;
@@ -377,7 +381,7 @@
   }
 
   function showSummary(complete) {
-    const { count, seconds, lost, deleted, secret } =
+    const { count, seconds, lost, deleted, secret, hidden } =
       served ?? tally(isActive() ? wantedRows() : readAll());
     const parts = [];
     if (query && !count && !lost) parts.push('Eşleşen video yok');
@@ -391,7 +395,8 @@
       if (deleted) parts.push(`${deleted} silinmiş`);
       if (secret) parts.push(`${secret} gizli`);
       if (unknown) parts.push(`${unknown} silinmiş veya gizli`);
-      if (!lost) parts.push({ show: 'silinen veya gizli video yok', deleted: 'Silinen video yok', private: 'Gizli video yok' }[gone]);
+      if (hidden) parts.push(`${hidden} YouTube'un sakladığı`);
+      if (!lost && !hidden) parts.push({ show: 'silinen veya gizli video yok', deleted: 'Silinen video yok', private: 'Gizli video yok' }[gone]);
     }
     if (!complete) parts.push('Listenin devamı yüklenemedi, yalnızca bu videolar sıralandı');
     if (notice) parts.push(notice);
@@ -551,7 +556,6 @@
     if (!isActive()) {
       applySort();
       updateGone();
-      if (gone && !hasMore()) showSummary(true);
       return;
     }
     if (loading && !changed) return;
@@ -590,12 +594,12 @@
     openId = id;
     const result = ours && dataset.ylsResult ? JSON.parse(dataset.ylsResult) : null;
     const want = wish();
-    const matches = ours && request.full === Boolean(want || gone);
+    const matches = ours && request.full === Boolean(want);
     served = matches && result && JSON.stringify(result.want) === want ? result : null;
     const ready = served || (matches && !want && !result);
     const again = asked && !ready && (request.again || !ours); // seçim değişti ya da istek yutuldu
     slowOnly = ours && !ready && !again;
-    if (served) learn(served.kinds);
+    if (served) learn(served);
     if (!asked && !same) {
       delete dataset.ylsWant; // bizim listemizdeyken kalır: aşağı inince gelecek satırlar için gerekli
       mode = savedMode();

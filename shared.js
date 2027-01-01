@@ -57,6 +57,7 @@
   const ASK_AT_ONCE = 8;
   const kinds = new Map(); // video → true: gizli, false: silinmiş, null: anlaşılamadı
   const asking = new Map();
+  const hidden = new Set(); // adı ve süresi gelen ama YouTube'un listede sakladığı videolar (ör. ülkede kapalı)
   const line = [];
   let free = ASK_AT_ONCE;
 
@@ -98,7 +99,12 @@
     return open.some((i) => i.secret !== null);
   }
 
-  const learn = (known) => Object.entries(known).forEach(([id, kind]) => kinds.set(id, kind));
+  // page.js'in öğrendiklerini content.js'e taşır.
+  function learn(result) {
+    for (const [id, kind] of Object.entries(result.kinds)) kinds.set(id, kind);
+    result.hiddenIds.forEach(markHidden);
+  }
+  const markHidden = (id) => hidden.add(id);
 
   // { id, duration, views, title, channel } bilgisine sıralama ve arama için gerekenleri ekler.
   function complete(info) {
@@ -106,6 +112,8 @@
     info.gone = info.duration === null && (!info.title || /^\[.*(video|vidéo).*\]$/i.test(info.title));
     if (info.gone) info.views = null;
     info.secret = info.gone ? kindFromTitle(info.title) ?? kinds.get(info.id) ?? null : false;
+    // Sonradan öğrenilir; o yüzden her seferinde kayda bak
+    Object.defineProperty(info, 'hidden', { get: () => !info.gone && hidden.has(info.id) });
     info.titleKey = sortKey(info.title);
     info.channelKey = sortKey(info.channel);
     info.search = fold(`${info.title} ${info.channel}`);
@@ -123,12 +131,13 @@
     return dir * (typeof x === 'string' ? collator.compare(x, y) : x - y);
   }
 
-  // Kayıp videolar seçimi: '' gösterme, 'show' hepsiyle birlikte, 'deleted' / 'private' yalnızca onlar
+  // Kayıp videolar seçimi: '' gösterme, 'show' hepsiyle birlikte, 'deleted' / 'private' yalnızca onlar.
+  // YouTube'un sakladıkları da gizlilerle birlikte çıkar.
   const SHOWN = {
     '': (i) => !i.gone,
     show: () => true,
     deleted: (i) => i.gone && i.secret !== true,
-    private: (i) => i.gone && i.secret === true,
+    private: (i) => i.hidden || (i.gone && i.secret === true),
   };
 
   // rows: [{ info, … }]; seçeneklere uyanları istenen sırayla döndürür.
@@ -150,8 +159,9 @@
       lost: lost.length,
       deleted: lost.filter((r) => r.info.secret === false).length,
       secret: lost.filter((r) => r.info.secret === true).length,
+      hidden: rows.filter((r) => r.info.hidden).length,
     };
   }
 
-  globalThis.ylsShared = { parseDuration, parseViews, parseBareViews, complete, arrange, identify, learn, tally };
+  globalThis.ylsShared = { parseDuration, parseViews, parseBareViews, complete, arrange, identify, learn, markHidden, tally };
 })();

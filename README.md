@@ -90,6 +90,12 @@ YouTube sayıları yuvarlar ("1,2 Mn" gibi), eklenti de bu yuvarlanmış değerl
 </details>
 
 <details>
+<summary><b>"YouTube bu videoyu saklıyor" ne demek?</b></summary>
+
+YouTube, bulunduğun ülkede kapalı olanlar gibi bazı videoları listeden sessizce çıkarır. Eklenti bunları "Yalnızca gizliler" seçeneğinde ve sıralı listede gösterir, ama açılacaklarının garantisi yoktur.
+</details>
+
+<details>
 <summary><b>Gizli videoyu izleyebilir miyim?</b></summary>
 
 Hayır. Gizli videoyu yalnızca sahibi ve izin verdiği kişiler açabilir. Eklenti listende hangi videoların gizliye alındığını gösterir; eski adını "Arşivde ara" ile bulmayı deneyebilirsin.

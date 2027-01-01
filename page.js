@@ -7,11 +7,11 @@
 //   data-yls-want     istenen görünüm: { id, mode, gone, query }
 //   data-yls-stay     sürüyorsa liste kendi üstüne yenileniyor
 //   data-yls-scanned  şimdiye kadar taranan video sayısı
-//   data-yls-result   hazır görünümün özeti: { want, …tally(), kinds, play, complete }
+//   data-yls-result   hazır görünümün özeti: { want, …tally(), kinds, hiddenIds, play, complete }
 (() => {
   'use strict';
 
-  const { parseDuration, parseViews, parseBareViews, complete, arrange, identify, tally } = globalThis.ylsShared;
+  const { parseDuration, parseViews, parseBareViews, complete, arrange, identify, markHidden, tally } = globalThis.ylsShared;
   delete globalThis.ylsShared;
 
   const FIRST = 20; // önce ekranı dolduracak kadar satır: YouTube bunları hızlı çizer
@@ -133,39 +133,68 @@
     scans.delete(key);
     scans.set(key, entry);
     while (scans.size > KEEP_LISTS) scans.delete(scans.keys().next().value);
-    const { browseId, params, ...rest } = body;
-    const headers = new Headers(request.headers);
-    headers.delete('content-encoding');
 
     entry.done = (async () => {
-      let more = items.find(isMore);
       root.dataset.ylsScanned = String(entry.rows.length);
-      while (more) {
-        if (want()?.id !== id) throw new Error('vazgeçildi');
-        const send = () =>
-          original(request.url, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({ ...rest, continuation: tokenOf(more) }),
-            credentials: 'include',
-          });
-        const response = await insist(send);
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const data = await response.json();
-        const next = findItems(data, id);
-        if (!next) throw new Error('beklenmedik yanıt');
+      await follow(items, request, body, id, (next, data, more) => {
         entry.rows.push(...next.filter(isVideo).map(toRow));
-        more = next.find(isMore);
         // Satırları bellekten verirken kullanılacak yanıt kalıbı
         entry.template ??= { data, items: next, more: structuredClone(more ?? items.find(isMore)) };
         root.dataset.ylsScanned = String(entry.rows.length);
-      }
+      });
       entry.complete = true;
     })().catch(() => {
       if (scans.get(key) === entry) scans.delete(key); // eldekini göster ama saklama
     });
     return entry;
   }
+
+  async function post(request, body) {
+    const headers = new Headers(request.headers);
+    headers.delete('content-encoding');
+    const send = () =>
+      original(request.url, { method: 'POST', headers, body: JSON.stringify(body), credentials: 'include' });
+    const response = await insist(send);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return response.json();
+  }
+
+  // Listenin devamını sonuna kadar ister; her parçayı onPage'e verir.
+  async function follow(items, request, { browseId, params, ...rest }, id, onPage) {
+    let more = items.find(isMore);
+    while (more) {
+      if (want()?.id !== id) throw new Error('vazgeçildi');
+      const data = await post(request, { ...rest, continuation: tokenOf(more) });
+      const next = findItems(data, id);
+      if (!next) throw new Error('beklenmedik yanıt');
+      more = next.find(isMore);
+      onPage(next, data, more);
+    }
+  }
+
+  // YouTube bazı videoları (ör. bu ülkede kapalı olanları) listede saklar ve satırda bunu söylemez.
+  // Olağan listeyi de tarayıp orada bulunmayanları işaretle.
+  function findHidden(entry, request, { params, ...plain }, id) {
+    entry.hidden ??= (async () => {
+      const seen = new Set();
+      const note = (items) => {
+        for (const item of items.filter(isVideo)) seen.add(toRow(item).info.id);
+        if (entry.complete) root.dataset.ylsScanned = String(seen.size);
+      };
+      const items = findItems(await post(request, plain), id);
+      if (!items) throw new Error('beklenmedik yanıt');
+      note(items);
+      await follow(items, request, plain, id, note);
+      await entry.done;
+      for (const { info } of entry.rows) if (!info.gone && !seen.has(info.id)) markHidden(info.id);
+    })().catch(() => {
+      entry.hidden = null; // bir dahaki seçimde yeniden dene
+    });
+    return entry.hidden;
+  }
+
+  const explain = (entry, request, body, id) =>
+    Promise.all([findHidden(entry, request, body, id), entry.done.then(() => identify(entry.rows.map((r) => r.info)))]);
 
   // ---- YouTube'a verme ----
 
@@ -186,8 +215,9 @@
     const key = keyOf(body);
     const entry = scan(items, request, body, wanted.id, key);
     entry.page = { data, items };
+    if (wanted.gone) findHidden(entry, request, body, wanted.id); // taramayla aynı anda yürüsün
     await entry.done;
-    if (want()?.gone) await identify(entry.rows.map((r) => r.info));
+    if (want()?.gone) await explain(entry, request, body, wanted.id);
     const latest = want(); // tarama sürerken seçim değişmiş olabilir
     if (latest?.id !== wanted.id || (latest.gone && !body.params)) return text;
     return fill(entry, key, latest);
@@ -204,6 +234,7 @@
       kinds: Object.fromEntries(
         rows.filter((r) => r.info.gone && r.info.secret !== null).map((r) => [r.info.id, r.info.secret])
       ),
+      hiddenIds: rows.filter((r) => r.info.hidden).map((r) => r.info.id),
       play: [...new Set(alive.map((r) => r.info.id))].slice(0, PLAY_MAX),
       complete: entry.complete,
     });
@@ -222,12 +253,12 @@
   }
 
   // Liste ekrandayken yalnızca sırası değişiyorsa YouTube'a hiç sorma.
-  async function serveAgain(body, wanted) {
+  async function serveAgain(request, body, wanted) {
     const key = keyOf(body);
     const entry = view?.key === key ? scans.get(key) : null;
     if (wanted.gone && !body.params) return null;
     if (body.browseId !== `VL${wanted.id}` || !entry?.complete || Date.now() - entry.at > KEEP_MS) return null;
-    if (wanted.gone) await identify(entry.rows.map((r) => r.info));
+    if (wanted.gone) await explain(entry, request, body, wanted.id);
     const latest = want(); // bu arada seçim değişmiş olabilir
     return reply(fill(entry, key, latest?.id === wanted.id ? latest : wanted));
   }
@@ -253,7 +284,7 @@
     const copy = request.clone();
     const body = await readBody(request).catch(() => ({}));
     if (view && body.continuation && body.continuation === view.token) return serveNext();
-    const again = await serveAgain(body, wanted);
+    const again = await serveAgain(copy, body, wanted);
     if (again) return again;
     const response = await insist(() => original(request.clone()), request.signal);
     if (body.browseId !== `VL${wanted.id}`) {
